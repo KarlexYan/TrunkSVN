@@ -56,6 +56,8 @@ final class WorkingCopyModel {
             selection = selection.intersection(current)
             loadError = nil
             lastLoaded = Date()
+            WorkspaceMonitor.shared.syncFromEntries(entries, for: ref.id, includeIncoming: checkRemote)
+            FinderBridge.shared.scheduleRefresh(delayMs: 120)
         } catch SVNError.certificateFailed(let h, let m) {
             loadError = SVNError.certificateFailed(host: h, message: m).localizedDescription
         } catch {
@@ -324,9 +326,12 @@ enum WCActions {
     static func update(_ wc: WorkingCopyModel, paths: [String]? = nil, revision: Revision = .head, ops: OperationController) async {
         let targets = paths ?? [wc.path]
         let auth = wc.authURL
-        await ops.perform(L("更新 \(wc.ref.name)", "Update \(wc.ref.name)")) { c, h, out in
+        let ok = await ops.perform(L("更新 \(wc.ref.name)", "Update \(wc.ref.name)")) { c, h, out in
             let rev = try await c.update(targets, revision: revision, authURL: auth, handle: h, onLine: out)
             return rev.map { L10n.t("已更新到 r\($0)", "Updated to r\($0)") }
+        }
+        if ok && paths == nil && revision == .head {
+            WorkspaceMonitor.shared.clearIncoming(for: wc.ref.id)
         }
     }
 

@@ -46,6 +46,9 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .svnOpenRepoBrowser)) { _ in
             model.selection = .repoBrowser(nil)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await monitor.refreshLocalIfStale(minInterval: 3.0) }
+        }
     }
 
     // MARK: - 侧边栏（直接以 List 为根视图，原生贴合 macOS 26/27 悬浮液态玻璃侧边栏，彻底消除双竖线和裁切）

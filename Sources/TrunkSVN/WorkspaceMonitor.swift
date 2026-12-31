@@ -21,6 +21,7 @@ final class WorkspaceMonitor {
     var checking = false
     private var timerTask: Task<Void, Never>?
     private var lastNotifiedIncoming: [UUID: Int] = [:]
+    private var lastLocalCheckAt: Date = .distantPast
     private var notificationAuthorized = false
 
     private init() {}
@@ -50,12 +51,49 @@ final class WorkspaceMonitor {
         }
     }
 
+    /// 工作副本界面刷新完成后直接同步汇总数据，使左侧边栏角标与顶部状态栏 0 延迟保持一致
+    func syncFromEntries(_ entries: [StatusEntry], for wcID: UUID, includeIncoming: Bool) {
+        let local = entries.filter {
+            $0.effective != .normal && $0.effective != .none && $0.effective != .unversioned && $0.effective != .ignored
+        }.count
+        let conflicts = entries.filter(\.isConflicted).count
+        let incoming = entries.filter(\.hasIncoming).count
+        let prev = summaries[wcID]
+        summaries[wcID] = RepoSummary(
+            localChanges: local,
+            conflicts: conflicts,
+            incoming: includeIncoming ? incoming : (prev?.incoming ?? 0),
+            lastChecked: Date(),
+            error: nil
+        )
+        if includeIncoming && incoming == 0 {
+            lastNotifiedIncoming[wcID] = 0
+        }
+    }
+
+    /// 整库 Update 到 HEAD 成功后立即清零远程待拉取角标
+    func clearIncoming(for wcID: UUID) {
+        if var s = summaries[wcID] {
+            s.incoming = 0
+            s.lastChecked = Date()
+            summaries[wcID] = s
+        }
+        lastNotifiedIncoming[wcID] = 0
+    }
+
+    /// 切回应用时轻量节流刷新所有工作副本的本地状态（不发远程网络请求）
+    func refreshLocalIfStale(minInterval: TimeInterval = 3.0) async {
+        guard Date().timeIntervalSince(lastLocalCheckAt) >= minInterval else { return }
+        await checkAll(remote: false)
+    }
+
     /// 静默检查所有工作副本（不弹登录弹窗，用钥匙串已有凭据）
     func checkAll(remote: Bool) async {
         guard !checking else { return }
         let copies = AppModel.shared.workingCopies
         guard !copies.isEmpty else { return }
         checking = true
+        if !remote { lastLocalCheckAt = Date() }
         defer { checking = false }
 
         // 后台监控使用静默客户端，不主动打断用户弹登录框
@@ -67,17 +105,8 @@ final class WorkspaceMonitor {
             do {
                 let info = try await silentClient.info(ref.path)
                 let entries = try await silentClient.status(ref.path, showUpdates: remote, noIgnore: false, authURL: info.url)
-                let local = entries.filter {
-                    $0.effective != .normal && $0.effective != .none && $0.effective != .unversioned && $0.effective != .ignored
-                }.count
-                let conflicts = entries.filter(\.isConflicted).count
+                syncFromEntries(entries, for: ref.id, includeIncoming: remote)
                 let incoming = entries.filter(\.hasIncoming).count
-
-                let prev = summaries[ref.id]
-                let finalIncoming = remote ? incoming : (prev?.incoming ?? 0)
-                summaries[ref.id] = RepoSummary(
-                    localChanges: local, conflicts: conflicts, incoming: finalIncoming,
-                    lastChecked: Date(), error: nil)
 
                 if remote && incoming > 0 && AppModel.shared.notifyOnRemoteChanges {
                     let prevNotified = lastNotifiedIncoming[ref.id] ?? 0
@@ -88,8 +117,6 @@ final class WorkspaceMonitor {
                         )
                         lastNotifiedIncoming[ref.id] = incoming
                     }
-                } else if remote && incoming == 0 {
-                    lastNotifiedIncoming[ref.id] = 0
                 }
             } catch {
                 var s = summaries[ref.id] ?? RepoSummary()
