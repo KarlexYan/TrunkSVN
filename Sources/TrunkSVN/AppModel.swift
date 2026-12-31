@@ -105,6 +105,8 @@ final class AppModel {
     var notifyOnRemoteChanges: Bool { didSet { defaults.set(notifyOnRemoteChanges, forKey: "notifyOnRemoteChanges") } }
     /// 是否在顶部系统状态栏显示 TrunkSVN 图标
     var showMenuBarIcon: Bool { didSet { defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon") } }
+    /// 是否已完成首次启动的新手操作指引（false 时首次打开自动弹出，也可随时在「帮助」手动触发）
+    var hasCompletedOnboarding: Bool { didSet { defaults.set(hasCompletedOnboarding, forKey: "hasCompletedOnboarding") } }
     var workingCopies: [WorkingCopyRef] {
         didSet {
             persist(workingCopies, "workingCopies")
@@ -133,6 +135,7 @@ final class AppModel {
         monitorIntervalMinutes = defaults.object(forKey: "monitorIntervalMinutes") as? Int ?? 10
         notifyOnRemoteChanges = defaults.object(forKey: "notifyOnRemoteChanges") as? Bool ?? true
         showMenuBarIcon = defaults.object(forKey: "showMenuBarIcon") as? Bool ?? true
+        hasCompletedOnboarding = defaults.bool(forKey: "hasCompletedOnboarding")
         workingCopies = (defaults.data(forKey: "workingCopies"))
             .flatMap { try? JSONDecoder().decode([WorkingCopyRef].self, from: $0) } ?? []
         repoURLs = defaults.stringArray(forKey: "repoURLs") ?? []

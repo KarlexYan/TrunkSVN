@@ -34,6 +34,7 @@ A free, lightweight, native macOS Subversion (SVN) client built with SwiftUI —
 - **Enterprise Compatibility & Secure Credential Management**:
   - **Legacy HTTPS / TLS 1.0–1.1 Support**: Built-in OpenSSL 3 compatibility config (enabled by default; modern servers still negotiate TLS 1.3 first) to connect smoothly to older corporate VisualSVN / HTTPS servers, plus one-click untrusted/self-signed certificate trust;
   - **macOS Keychain & One-Click Local Code Signing**: Credentials are stored in macOS Login Keychain by default with in-memory session caching (plus a zero-disk *Session Only* mode). For open-source builds without an Apple Developer ID, built-in **One-Click Local Code Signing** creates a 10-year local certificate in your Login Keychain and signs the app without Xcode or CLI commands — eliminating repeated Keychain prompts across upgrades.
+- **Built-in Help Center & Interactive Onboarding**: Launches a 6-step interactive guide on first run covering core SVN concepts, badges, conflict resolution, and common pitfalls — plus a searchable 8-topic Help Center accessible anytime via the Help menu (`⌘?`) or bottom-left `?` button.
 - **Trilingual UI**: Instant in-app switching between **简体中文**, **繁體中文**, and **English** (or follow macOS system language).
 
 ## Screenshots

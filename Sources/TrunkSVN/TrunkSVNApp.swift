@@ -7,6 +7,23 @@ import SwiftUI
 final class WindowRouter {
     static let shared = WindowRouter()
     var openMain: (() -> Void)?
+    var openHelp: (() -> Void)?
+
+    func showHelpWindow() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        if let w = NSApp.windows.first(where: { Self.isHelpWindow($0) && ($0.isVisible || $0.isMiniaturized) }) {
+            if w.isMiniaturized { w.deminiaturize(nil) }
+            w.makeKeyAndOrderFront(nil)
+            return
+        }
+        openHelp?()
+    }
+
+    static func isHelpWindow(_ w: NSWindow) -> Bool {
+        guard let id = w.identifier?.rawValue else { return false }
+        return id == "help" || id.hasPrefix("help-")
+    }
 
     func showMainWindow() {
         NSApp.setActivationPolicy(.regular)
@@ -112,7 +129,34 @@ struct TrunkSVNApp: App {
                 }
                 .keyboardShortcut("b", modifiers: .command)
             }
+
+            CommandGroup(replacing: .help) {
+                Button(L("TrunkSVN 帮助文档", "TrunkSVN Help Center")) {
+                    WindowRouter.shared.showHelpWindow()
+                }
+                .keyboardShortcut("?", modifiers: .command)
+
+                Button(L("新手操作指引…", "Interactive Onboarding Guide…")) {
+                    WindowRouter.shared.showMainWindow()
+                    NotificationCenter.default.post(name: .svnOpenOnboarding, object: nil)
+                }
+
+                Divider()
+
+                Button(L("访问 GitHub 项目主页…", "Visit GitHub Repository…")) {
+                    if let u = URL(string: "https://github.com/KarlexYan/TrunkSVN") {
+                        NSWorkspace.shared.open(u)
+                    }
+                }
+            }
         }
+
+        Window(L("TrunkSVN 帮助文档", "TrunkSVN Help Center"), id: "help") {
+            HelpView()
+                .environment(model)
+                .frame(minWidth: 780, minHeight: 540)
+        }
+        .defaultSize(width: 960, height: 660)
 
         WindowGroup(L("日志", "Log"), for: LogTarget.self) { $target in
             if let target {

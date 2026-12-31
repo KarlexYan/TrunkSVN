@@ -9,6 +9,7 @@ struct ContentView: View {
     @Environment(OperationController.self) private var ops
     @Environment(\.openWindow) private var openWindow
     @State private var showCheckout = false
+    @State private var showOnboarding = false
     @State private var dropTargeted = false
     @State private var svnVersionText: String?
     @State private var finderEnabled = false
@@ -24,6 +25,7 @@ struct ContentView: View {
         }
         .onAppear {
             WindowRouter.shared.openMain = { openWindow(id: "main") }
+            WindowRouter.shared.openHelp = { openWindow(id: "help") }
             FinderBridge.shared.openLogHandler = { target in openWindow(value: target) }
             FinderBridge.shared.openCheckoutHandler = { showCheckout = true }
             refreshEnvironmentStatus()
@@ -33,9 +35,33 @@ struct ContentView: View {
                     showUpgradeResignBanner = true
                 }
             }
+            if !model.hasCompletedOnboarding {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    if !model.hasCompletedOnboarding {
+                        showOnboarding = true
+                    }
+                }
+            }
         }
         .sheet(isPresented: $showCheckout) {
             CheckoutSheet()
+        }
+        .sheet(isPresented: $showOnboarding, onDismiss: {
+            model.hasCompletedOnboarding = true
+        }) {
+            OnboardingGuideView(
+                onCheckout: {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        showCheckout = true
+                    }
+                },
+                onAddWorkingCopy: {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        addLocalWorkingCopy()
+                    }
+                }
+            )
+            .environment(model)
         }
         .onReceive(NotificationCenter.default.publisher(for: .svnOpenCheckout)) { _ in
             showCheckout = true
@@ -45,6 +71,9 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .svnOpenRepoBrowser)) { _ in
             model.selection = .repoBrowser(nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .svnOpenOnboarding)) { _ in
+            showOnboarding = true
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await monitor.refreshLocalIfStale(minInterval: 3.0) }
@@ -116,7 +145,7 @@ struct ContentView: View {
         .navigationSplitViewColumnWidth(min: 232, ideal: 256, max: 320)
     }
 
-    /// 居中对称的悬浮液态玻璃底栏：5 个等宽图标按钮，在任何宽度和三语下都绝不裁切、绝对对称
+    /// 居中对称的悬浮液态玻璃底栏：6 个等宽图标按钮，在任何宽度和三语下都绝不裁切、绝对对称
     private var sidebarBottomDock: some View {
         HStack(spacing: 0) {
             SidebarDockIconButton(
@@ -124,13 +153,13 @@ struct ContentView: View {
                 help: L("打开本地工作副本 (⌘O)", "Open Local Working Copy (⌘O)"),
                 action: addLocalWorkingCopy
             )
-            Spacer(minLength: 2)
+            Spacer(minLength: 1)
             SidebarDockIconButton(
                 systemImage: "square.and.arrow.down",
                 help: L("检出仓库 (⌘N)", "Checkout Repository (⌘N)"),
                 action: { showCheckout = true }
             )
-            Spacer(minLength: 2)
+            Spacer(minLength: 1)
             Button {
                 Task { await monitor.checkAll(remote: true) }
             } label: {
@@ -142,12 +171,12 @@ struct ContentView: View {
                             .font(.system(size: 13.5, weight: .medium))
                     }
                 }
-                .frame(width: 34, height: 28)
+                .frame(width: 30, height: 28)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(L("检查所有工作副本远程更新", "Check all working copies for remote updates"))
-            Spacer(minLength: 2)
+            Spacer(minLength: 1)
             Menu {
                 ForEach(AppTheme.allCases) { t in
                     Button {
@@ -162,28 +191,50 @@ struct ContentView: View {
             } label: {
                 Image(systemName: model.theme.icon)
                     .font(.system(size: 13.5, weight: .medium))
-                    .frame(width: 34, height: 28)
+                    .frame(width: 30, height: 28)
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
             .help(L("外观主题：\(model.theme.displayName)", "Appearance: \(model.theme.displayName)"))
-            Spacer(minLength: 2)
+            Spacer(minLength: 1)
+            Menu {
+                Button {
+                    openWindow(id: "help")
+                } label: {
+                    Label(L("TrunkSVN 帮助文档 (⌘?)", "TrunkSVN Help Center (⌘?)"), systemImage: "book")
+                }
+                Button {
+                    showOnboarding = true
+                } label: {
+                    Label(L("新手操作指引…", "Interactive Onboarding Guide…"), systemImage: "hand.wave")
+                }
+            } label: {
+                Image(systemName: "questionmark.circle")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .frame(width: 30, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(L("帮助文档与新手操作指引", "Help Center & Interactive Guide"))
+            Spacer(minLength: 1)
             SettingsLink {
                 Image(systemName: "gearshape")
                     .font(.system(size: 13.5, weight: .medium))
-                    .frame(width: 34, height: 28)
+                    .frame(width: 30, height: 28)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(L("设置 (⌘,)", "Settings (⌘,)"))
         }
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .liquidGlass(Capsule(), interactive: true)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 12)
     }
@@ -402,6 +453,26 @@ struct ContentView: View {
 
             Divider().frame(height: 12)
 
+            Button {
+                showOnboarding = true
+            } label: {
+                Label(L("新手指引", "Quick Guide"), systemImage: "hand.wave")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.plain)
+
+            Divider().frame(height: 12)
+
+            Button {
+                openWindow(id: "help")
+            } label: {
+                Label(L("帮助文档", "Help"), systemImage: "book")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.plain)
+
+            Divider().frame(height: 12)
+
             SettingsLink {
                 Label(L("外观与三语设置", "Appearance & Language"), systemImage: "slider.horizontal.3")
                     .font(.caption.weight(.medium))
@@ -514,7 +585,7 @@ private struct SidebarDockIconButton: View {
             Image(systemName: systemImage)
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(hovered ? .primary : .secondary)
-                .frame(width: 34, height: 28)
+                .frame(width: 30, height: 28)
                 .background(hovered ? Color.primary.opacity(0.08) : .clear, in: Capsule())
                 .contentShape(Capsule())
         }
@@ -657,6 +728,7 @@ extension Notification.Name {
     static let svnOpenCheckout = Notification.Name("svnOpenCheckout")
     static let svnAddWorkingCopy = Notification.Name("svnAddWorkingCopy")
     static let svnOpenRepoBrowser = Notification.Name("svnOpenRepoBrowser")
+    static let svnOpenOnboarding = Notification.Name("svnOpenOnboarding")
 }
 
 /// 与 AppIcon（方案 C2-C）完全一致的矢量徽标，确保欢迎页与 Dock 图标视觉统一
