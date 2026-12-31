@@ -41,7 +41,8 @@ cp -R dist/TrunkSVN.app /Applications/
 
 ## Roadmap
 
-- [ ] Finder Sync Extension (icon overlay badges & Finder context menu via Xcode)
+- [x] Finder Sync Extension (icon overlay badges & Finder right-click SVN menu)
+- [x] Light / Dark / Follow System appearance switcher
 - [ ] External Diff / Merge tool integration (VS Code, Beyond Compare, Kaleidoscope, FileMerge)
 - [ ] Patch file (`.patch` / `.diff`) export & apply
 

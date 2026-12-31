@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="TrunkSVN"
 BUNDLE_ID="io.github.trunksvn"
-VERSION="0.1.1-alpha"
+VERSION="0.2.0-alpha"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 ICONSET="$DIST/AppIcon.iconset"
@@ -196,13 +196,72 @@ fi
 swift build -c release --product "$APP_NAME"
 BIN="$ROOT/.build/release/$APP_NAME"
 
-echo "==> 3. 组装 $APP ..."
+echo "==> 3. 编译 Finder Sync 扩展 (TrunkSVNFinderSync.appex)..."
+EXT_NAME="TrunkSVNFinderSync"
+EXT_ID="${BUNDLE_ID}.FinderSync"
+EXT_APP="$APP/Contents/PlugIns/${EXT_NAME}.appex"
+SDK_PATH="${SDKROOT:-$(xcrun --show-sdk-path)}"
+
+echo "==> 4. 组装 $APP ..."
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$EXT_APP/Contents/MacOS"
 cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
 cp "$DIST/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 rm -f "$DIST/AppIcon.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+
+swiftc -O -parse-as-library -application-extension \
+    -sdk "$SDK_PATH" \
+    -target arm64-apple-macos14.0 \
+    -module-name "$EXT_NAME" \
+    -framework Cocoa \
+    -framework FinderSync \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    "$ROOT/Sources/TrunkSVNFinderSync/FinderSync.swift" \
+    -o "$EXT_APP/Contents/MacOS/$EXT_NAME"
+
+cat > "$EXT_APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>TrunkSVN Finder</string>
+    <key>CFBundleExecutable</key>
+    <string>$EXT_NAME</string>
+    <key>CFBundleIdentifier</key>
+    <string>$EXT_ID</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>$EXT_NAME</string>
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$VERSION</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionAttributes</key>
+        <dict/>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.FinderSync</string>
+        <key>NSExtensionPrincipalClass</key>
+        <string>${EXT_NAME}.FinderSync</string>
+    </dict>
+</dict>
+</plist>
+EOF
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -235,6 +294,17 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <string>$VERSION</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>$BUNDLE_ID</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>trunksvn</string>
+            </array>
+        </dict>
+    </array>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -247,8 +317,12 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> 4. 本地签名 ($SIGN_ID)..."
-codesign --force --deep --sign "$SIGN_ID" "$APP"
+echo "==> 5. 由内向外签名 ($SIGN_ID)..."
+codesign --force --sign "$SIGN_ID" \
+    --entitlements "$ROOT/Sources/TrunkSVNFinderSync/TrunkSVNFinderSync.entitlements" \
+    "$EXT_APP"
+codesign --force --sign "$SIGN_ID" "$APP"
+codesign --verify --deep --strict "$APP"
 
 echo "✅ 打包完成：$APP"
 du -sh "$APP"

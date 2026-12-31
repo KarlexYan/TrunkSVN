@@ -1,0 +1,415 @@
+import AppKit
+import Foundation
+import Network
+import Observation
+import SVNKit
+
+/// 通过本地环回接口与 Finder Sync 扩展交换数据（沙盒安全、无需受限 Entitlement）
+struct FinderStatusSnapshot: Codable, Sendable {
+    var roots: [String]
+    /// 精确路径 -> 角标标识（normal / modified / added / deleted / conflicted / unversioned / locked）
+    var exact: [String: String]
+    /// 被忽略的路径前缀（不显示绿勾）
+    var ignored: [String]
+    /// 未版本化目录前缀（其下子项显示问号）
+    var unversionedDirs: [String]
+    /// 当前界面语言（zh-Hans / zh-Hant / en）
+    var language: String
+    /// 单调递增版本号，便于扩展判断是否有变更
+    var revision: Int
+}
+
+/// 来自 Finder 右键菜单的待执行动作，由对应工作副本视图或主窗口消费
+struct PendingFinderSheet: Equatable {
+    let wcID: UUID
+    let sheet: WCSheet
+}
+
+struct PendingFinderSelect: Equatable {
+    let wcID: UUID
+    let paths: [String]
+    let openCommit: Bool
+}
+
+@MainActor @Observable
+final class FinderBridge {
+    static let shared = FinderBridge()
+    static let port: UInt16 = 47621
+    static let statusChangedNotification = Notification.Name("io.github.trunksvn.statusUpdated")
+
+    var pendingSheet: PendingFinderSheet?
+    var pendingSelect: PendingFinderSelect?
+    var openLogHandler: ((LogTarget) -> Void)?
+    var openCheckoutHandler: (() -> Void)?
+
+    private final class JSONBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data("{\"roots\":[],\"exact\":{},\"ignored\":[],\"unversionedDirs\":[],\"language\":\"zh-Hans\",\"revision\":0}".utf8)
+        func set(_ d: Data) { lock.lock(); data = d; lock.unlock() }
+        func get() -> Data { lock.lock(); defer { lock.unlock() }; return data }
+    }
+
+    private var listener: NWListener?
+    private var snapshot = FinderStatusSnapshot(roots: [], exact: [:], ignored: [], unversionedDirs: [], language: "zh-Hans", revision: 0)
+    private let jsonBox = JSONBox()
+    private var refreshTask: Task<Void, Never>?
+
+    private init() {}
+
+    func start() {
+        registerEmbeddedExtensionIfNeeded()
+        startServerIfNeeded()
+        scheduleRefresh()
+    }
+
+    /// 首次运行时自动向系统 pluginkit 注册内置的 Finder Sync 扩展，确保「系统设置 → 扩展」中立即可见
+    private func registerEmbeddedExtensionIfNeeded() {
+        guard let extURL = Bundle.main.builtInPlugInsURL?.appendingPathComponent("TrunkSVNFinderSync.appex"),
+              FileManager.default.fileExists(atPath: extURL.path) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
+            p.arguments = ["-a", extURL.path]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+            p.waitUntilExit()
+        }
+    }
+
+    /// 一键注册并启用内置 Finder 扩展
+    @discardableResult
+    static func enableExtension() -> Bool {
+        if let extURL = Bundle.main.builtInPlugInsURL?.appendingPathComponent("TrunkSVNFinderSync.appex"),
+           FileManager.default.fileExists(atPath: extURL.path) {
+            let add = Process()
+            add.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
+            add.arguments = ["-a", extURL.path]
+            try? add.run()
+            add.waitUntilExit()
+        }
+        let use = Process()
+        use.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
+        use.arguments = ["-e", "use", "-i", "io.github.trunksvn.FinderSync"]
+        try? use.run()
+        use.waitUntilExit()
+        return use.terminationStatus == 0
+    }
+
+    /// 工作副本状态或语言变更时调用：异步重算角标映射并通知 Finder 扩展刷新
+    func scheduleRefresh(delayMs: Int = 120) {
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            if delayMs > 0 {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+            }
+            if Task.isCancelled { return }
+            await self?.rebuildSnapshot()
+        }
+    }
+
+    private func rebuildSnapshot() async {
+        let model = AppModel.shared
+        let copies = model.workingCopies
+        let lang: String = {
+            switch L10n.resolved {
+            case .zhHans: return "zh-Hans"
+            case .zhHant: return "zh-Hant"
+            case .en: return "en"
+            }
+        }()
+
+        let cfg = SVNConfig(svnPath: model.svnPath, trustServerCert: model.trustServerCert)
+        let client = SVNClient(config: cfg, auth: .keychainOnly)
+
+        var roots: [String] = []
+        var exact: [String: String] = [:]
+        var ignored: [String] = []
+        var unversionedDirs: [String] = []
+
+        for ref in copies {
+            if Task.isCancelled { return }
+            let root = Self.normalize(ref.path)
+            roots.append(root)
+            exact[root] = "normal"
+
+            guard let entries = try? await client.status(root, showUpdates: false, noIgnore: true, authURL: nil) else {
+                continue
+            }
+
+            // 优先级：conflicted(4) > modified/deleted/missing/replaced(3) > added(2) > normal(1)
+            func priority(_ badge: String) -> Int {
+                switch badge {
+                case "conflicted": return 4
+                case "modified", "deleted": return 3
+                case "added": return 2
+                default: return 1
+                }
+            }
+
+            func propagateToAncestors(of path: String, badge: String) {
+                var cur = (path as NSString).deletingLastPathComponent
+                while cur.count >= root.count {
+                    let prev = exact[cur] ?? "normal"
+                    if priority(badge) > priority(prev) {
+                        exact[cur] = badge
+                    }
+                    if cur == root { break }
+                    let parent = (cur as NSString).deletingLastPathComponent
+                    if parent == cur { break }
+                    cur = parent
+                }
+            }
+
+            for e in entries {
+                let p = Self.normalize(e.path)
+                if e.item == .ignored {
+                    ignored.append(p)
+                    continue
+                }
+                if e.item == .unversioned {
+                    exact[p] = "unversioned"
+                    if e.isDirectory { unversionedDirs.append(p) }
+                    continue
+                }
+                if e.isConflicted {
+                    exact[p] = "conflicted"
+                    propagateToAncestors(of: p, badge: "conflicted")
+                } else {
+                    switch e.effective {
+                    case .modified, .replaced, .missing, .obstructed, .incomplete:
+                        exact[p] = "modified"
+                        propagateToAncestors(of: p, badge: "modified")
+                    case .deleted:
+                        exact[p] = "deleted"
+                        propagateToAncestors(of: p, badge: "modified")
+                    case .added:
+                        exact[p] = "added"
+                        propagateToAncestors(of: p, badge: "added")
+                    case .normal, .none, .external, .merged:
+                        if e.lockToken {
+                            exact[p] = "locked"
+                        } else if exact[p] == nil {
+                            exact[p] = "normal"
+                        }
+                    case .conflicted:
+                        exact[p] = "conflicted"
+                        propagateToAncestors(of: p, badge: "conflicted")
+                    case .unversioned, .ignored:
+                        break
+                    }
+                }
+            }
+        }
+
+        snapshot = FinderStatusSnapshot(
+            roots: roots,
+            exact: exact,
+            ignored: ignored,
+            unversionedDirs: unversionedDirs,
+            language: lang,
+            revision: snapshot.revision + 1
+        )
+        if let data = try? JSONEncoder().encode(snapshot) {
+            jsonBox.set(data)
+        }
+
+        // 广播状态变更通知给 Finder Sync 扩展立即刷新角标
+        DistributedNotificationCenter.default().postNotificationName(
+            Self.statusChangedNotification,
+            object: String(snapshot.revision),
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    // MARK: - 处理来自 Finder 扩展的 URL Scheme 动作（trunksvn://action?cmd=...&path=...）
+
+    func handleURL(_ url: URL, ops: OperationController) {
+        guard url.scheme?.lowercased() == "trunksvn" else { return }
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+        let items = comps.queryItems ?? []
+        let cmd = items.first(where: { $0.name == "cmd" })?.value ?? "open"
+        let paths = items.filter { $0.name == "path" }.compactMap(\.value).map(Self.normalize)
+        handleAction(cmd: cmd, paths: paths, ops: ops)
+    }
+
+    func handleAction(cmd: String, paths: [String], ops: OperationController) {
+        WindowRouter.shared.showMainWindow()
+
+        if cmd == "checkout" {
+            openCheckoutHandler?()
+            return
+        }
+        guard let first = paths.first else { return }
+
+        Task { @MainActor in
+            let model = AppModel.shared
+            // 找到匹配的工作副本；如果尚不在侧边栏则自动添加
+            var targetRef = model.workingCopies.first { ref in
+                let r = Self.normalize(ref.path)
+                return first == r || first.hasPrefix(r + "/")
+            }
+            if targetRef == nil {
+                targetRef = try? await model.addWorkingCopy(path: first)
+            }
+            guard let ref = targetRef else {
+                ops.errorMessage = L("所选路径不在 SVN 工作副本中：\(first)", "Selected path is not inside an SVN working copy: \(first)")
+                return
+            }
+            model.selection = .workingCopy(ref.id)
+
+            switch cmd {
+            case "open":
+                break
+            case "commit":
+                pendingSelect = PendingFinderSelect(wcID: ref.id, paths: paths, openCommit: true)
+            case "diff":
+                pendingSelect = PendingFinderSelect(wcID: ref.id, paths: [first], openCommit: false)
+            case "log":
+                let name = URL(fileURLWithPath: first).lastPathComponent
+                openLogHandler?(LogTarget(target: first, title: name, wcPath: ref.path))
+            case "update":
+                await ops.perform(L("更新 \(URL(fileURLWithPath: first).lastPathComponent)", "Update \(URL(fileURLWithPath: first).lastPathComponent)")) { c, h, out in
+                    let info = try await c.info(ref.path)
+                    let r = try await c.update(paths, authURL: info.url, handle: h, onLine: out)
+                    return r.map { L10n.t("已更新到 r\($0)", "Updated to r\($0)") }
+                }
+            case "add":
+                if await ops.quick({ try await $0.add(paths) }) {
+                    model.bumpRefresh()
+                }
+            case "revert":
+                let names = paths.prefix(5).map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: "\n")
+                guard AuthPrompter.confirm(
+                    L("还原 \(paths.count) 项？", "Revert \(paths.count) item(s)?"),
+                    L("本地未提交的修改将被丢弃：\n\(names)", "Local uncommitted changes will be discarded:\n\(names)"),
+                    ok: L("还原", "Revert"), destructive: true
+                ) else { return }
+                let hasDir = paths.contains { p in
+                    var isDir: ObjCBool = false
+                    return FileManager.default.fileExists(atPath: p, isDirectory: &isDir) && isDir.boolValue
+                }
+                if await ops.quick({ try await $0.revert(paths, recursive: hasDir) }) {
+                    model.bumpRefresh()
+                }
+            case "delete":
+                let names = paths.prefix(5).map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: "\n")
+                guard AuthPrompter.confirm(
+                    L("从 SVN 删除 \(paths.count) 项？", "Delete \(paths.count) item(s) from SVN?"),
+                    names, ok: L("删除", "Delete"), destructive: true
+                ) else { return }
+                if await ops.quick({ try await $0.delete(paths, keepLocal: false) }) {
+                    model.bumpRefresh()
+                }
+            case "lock":
+                let files = paths.filter { p in
+                    var isDir: ObjCBool = false
+                    return FileManager.default.fileExists(atPath: p, isDirectory: &isDir) && !isDir.boolValue
+                }
+                guard !files.isEmpty else {
+                    ops.errorMessage = L("SVN 只能锁定文件，不能锁定文件夹", "SVN can only lock files, not folders")
+                    return
+                }
+                guard let msg = AuthPrompter.input(L("获取锁 (\(files.count) 个文件)", "Get Lock (\(files.count) file(s))"),
+                                                   detail: L("输入锁定说明（可留空）：", "Lock comment (optional):")) else { return }
+                if await ops.quick({ c in
+                    let info = try await c.info(ref.path)
+                    try await c.lock(files, message: msg, authURL: info.url)
+                }) { model.bumpRefresh() }
+            case "unlock":
+                let files = paths.filter { p in
+                    var isDir: ObjCBool = false
+                    return FileManager.default.fileExists(atPath: p, isDirectory: &isDir) && !isDir.boolValue
+                }
+                guard !files.isEmpty else { return }
+                if await ops.quick({ c in
+                    let info = try await c.info(ref.path)
+                    try await c.unlock(files, authURL: info.url)
+                }) { model.bumpRefresh() }
+            case "branch":
+                pendingSheet = PendingFinderSheet(wcID: ref.id, sheet: .branchTag)
+            case "switch":
+                pendingSheet = PendingFinderSheet(wcID: ref.id, sheet: .switchTo)
+            case "merge":
+                pendingSheet = PendingFinderSheet(wcID: ref.id, sheet: .merge)
+            case "cleanup":
+                pendingSheet = PendingFinderSheet(wcID: ref.id, sheet: .cleanup)
+            case "relocate":
+                pendingSheet = PendingFinderSheet(wcID: ref.id, sheet: .relocate)
+            case "properties":
+                pendingSheet = PendingFinderSheet(wcID: ref.id, sheet: .properties)
+            case "repoBrowser":
+                if let info = await ops.fetch({ try await $0.info(first) }) {
+                    model.selection = .repoBrowser(info.url)
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    // MARK: - 本地 127.0.0.1 HTTP 状态服务（供沙盒内的 FinderSync 扩展读取角标数据）
+
+    private func startServerIfNeeded() {
+        guard listener == nil else { return }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: Self.port)!)
+        guard let l = try? NWListener(using: params) else { return }
+        l.newConnectionHandler = { [weak self] conn in
+            self?.handleConnection(conn)
+        }
+        l.start(queue: DispatchQueue.global(qos: .utility))
+        listener = l
+    }
+
+    nonisolated private func handleConnection(_ conn: NWConnection) {
+        conn.start(queue: DispatchQueue.global(qos: .utility))
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, _, _ in
+            guard let self else { conn.cancel(); return }
+            let reqText = data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let firstLine = reqText.split(separator: "\r\n").first.map(String.init) ?? ""
+            let body: Data
+            if firstLine.contains("POST /refresh") {
+                Task { @MainActor in self.scheduleRefresh(delayMs: 50) }
+                body = Data("{\"ok\":true}".utf8)
+            } else {
+                body = self.currentJSON()
+            }
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            var resp = Data(header.utf8)
+            resp.append(body)
+            conn.send(content: resp, completion: .contentProcessed { _ in conn.cancel() })
+        }
+    }
+
+    nonisolated private func currentJSON() -> Data {
+        jsonBox.get()
+    }
+
+    static func normalize(_ p: String) -> String {
+        var s = (p as NSString).standardizingPath
+        while s.count > 1 && s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+
+    /// 检查 Finder 扩展是否已在系统中注册并启用
+    static func extensionStatus() -> (installed: Bool, enabled: Bool) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
+        p.arguments = ["-m", "-p", "com.apple.FinderSync"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return (false, false) }
+        p.waitUntilExit()
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        for line in out.split(separator: "\n") {
+            if line.contains("io.github.trunksvn.FinderSync") {
+                let enabled = line.trimmingCharacters(in: .whitespaces).hasPrefix("+")
+                return (true, enabled)
+            }
+        }
+        return (false, false)
+    }
+}

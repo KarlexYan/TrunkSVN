@@ -8,6 +8,7 @@ struct SettingsView: View {
 
     @State private var svnVersion: String = ""
     @State private var keys: [String] = []
+    @State private var finderExtStatus: (installed: Bool, enabled: Bool) = (false, false)
 
     var body: some View {
         TabView {
@@ -18,10 +19,11 @@ struct SettingsView: View {
                 .tabItem { Label(L("账号与钥匙串", "Credentials"), systemImage: "key.fill") }
         }
         .padding(16)
-        .frame(width: 560, height: 470)
+        .frame(width: 560, height: 530)
         .task {
             await checkVersion()
             keys = CredentialStore.allKeys()
+            finderExtStatus = FinderBridge.extensionStatus()
         }
     }
 
@@ -83,6 +85,43 @@ struct SettingsView: View {
                 Toggle(L("发现远程新提交时发送 macOS 系统通知", "Send macOS notification on new remote commits"),
                        isOn: Bindable(model).notifyOnRemoteChanges)
                     .disabled(model.monitorIntervalMinutes == 0)
+            }
+
+            Section(L("Finder 扩展（右键菜单与状态角标）", "Finder Extension (Context Menu & Badges)")) {
+                LabeledContent(L("扩展状态", "Status")) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(finderExtStatus.enabled ? Color.green : (finderExtStatus.installed ? Color.orange : Color.secondary))
+                            .frame(width: 8, height: 8)
+                        Text(finderExtStatus.enabled
+                             ? L("已启用", "Enabled")
+                             : (finderExtStatus.installed ? L("已安装，需在系统设置中勾选启用", "Installed (enable in System Settings)") : L("未检测到（需运行打包后的 .app）", "Not registered (run bundled .app)")))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                HStack(spacing: 8) {
+                    if !finderExtStatus.enabled {
+                        Button(L("一键启用扩展", "Enable Extension")) {
+                            FinderBridge.enableExtension()
+                            FinderBridge.shared.scheduleRefresh(delayMs: 0)
+                            finderExtStatus = FinderBridge.extensionStatus()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    Button(L("打开系统扩展设置…", "Open System Extensions…")) {
+                        if let u = URL(string: "x-apple.systempreferences:com.apple.ExtensionsPreferences") {
+                            NSWorkspace.shared.open(u)
+                        }
+                    }
+                    Button(L("立即刷新 Finder 角标", "Refresh Finder Badges")) {
+                        FinderBridge.shared.scheduleRefresh(delayMs: 0)
+                        finderExtStatus = FinderBridge.extensionStatus()
+                    }
+                }
+                Text(L("提示：若同时装有其他 SVN Finder 扩展（如 SnailSVN），建议在系统扩展设置中只勾选 TrunkSVN 以免角标冲突。",
+                       "Tip: If another SVN Finder extension (e.g. SnailSVN) is enabled on the same folder, disable it in System Settings to avoid badge conflicts."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

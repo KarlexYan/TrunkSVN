@@ -33,13 +33,25 @@ final class WindowRouter {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var mainOps: OperationController?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         Task { @MainActor in
             AppModel.shared.theme.apply()
             WorkspaceMonitor.shared.start()
+            FinderBridge.shared.start()
         }
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Task { @MainActor in
+            let ops = mainOps ?? OperationController()
+            for url in urls {
+                FinderBridge.shared.handleURL(url, ops: ops)
+            }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -70,6 +82,7 @@ struct TrunkSVNApp: App {
                 .environment(monitor)
                 .operationChrome(ops)
                 .frame(minWidth: 960, minHeight: 620)
+                .onAppear { delegate.mainOps = ops }
         }
         .defaultSize(width: 1200, height: 760)
         .commands {

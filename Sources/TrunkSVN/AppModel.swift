@@ -74,7 +74,12 @@ final class AppModel {
 
     private let defaults = UserDefaults.standard
 
-    var language: AppLanguage { didSet { L10n.language = language } }
+    var language: AppLanguage {
+        didSet {
+            L10n.language = language
+            FinderBridge.shared.scheduleRefresh(delayMs: 50)
+        }
+    }
     var theme: AppTheme {
         didSet {
             defaults.set(theme.rawValue, forKey: "appTheme")
@@ -89,7 +94,12 @@ final class AppModel {
     /// 后台静默检查远程更新间隔（分钟），0 表示关闭
     var monitorIntervalMinutes: Int { didSet { defaults.set(monitorIntervalMinutes, forKey: "monitorIntervalMinutes") } }
     var notifyOnRemoteChanges: Bool { didSet { defaults.set(notifyOnRemoteChanges, forKey: "notifyOnRemoteChanges") } }
-    var workingCopies: [WorkingCopyRef] { didSet { persist(workingCopies, "workingCopies") } }
+    var workingCopies: [WorkingCopyRef] {
+        didSet {
+            persist(workingCopies, "workingCopies")
+            FinderBridge.shared.scheduleRefresh(delayMs: 50)
+        }
+    }
     var repoURLs: [String] { didSet { defaults.set(repoURLs, forKey: "repoURLs") } }
     var recentURLs: [String] { didSet { defaults.set(recentURLs, forKey: "recentURLs") } }
     var messageHistory: [String] { didSet { defaults.set(messageHistory, forKey: "messageHistory") } }
@@ -171,7 +181,10 @@ final class AppModel {
         if messageHistory.count > 25 { messageHistory.removeLast(messageHistory.count - 25) }
     }
 
-    func bumpRefresh() { refreshToken += 1 }
+    func bumpRefresh() {
+        refreshToken += 1
+        FinderBridge.shared.scheduleRefresh(delayMs: 120)
+    }
 }
 
 /// 用 NSAlert 弹出账号密码输入框：任意窗口、任意时机都能用

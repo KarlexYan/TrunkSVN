@@ -152,9 +152,35 @@ struct WorkingCopyView: View {
         .navigationTitle(ref.name)
         .navigationSubtitle(wc.info?.relativeURL ?? ref.path)
         .toolbar { toolbar }
-        .task(id: model.refreshToken) { await wc.reload(ops) }
+        .task(id: model.refreshToken) {
+            await wc.reload(ops)
+            consumeFinderIntent()
+        }
+        .onChange(of: FinderBridge.shared.pendingSheet) { _, _ in consumeFinderIntent() }
+        .onChange(of: FinderBridge.shared.pendingSelect) { _, _ in consumeFinderIntent() }
         .sheet(item: $sheet) { s in
             WCSheetView(sheet: s, wc: wc)
+        }
+    }
+
+    private func consumeFinderIntent() {
+        let bridge = FinderBridge.shared
+        if let pending = bridge.pendingSheet, pending.wcID == ref.id {
+            sheet = pending.sheet
+            bridge.pendingSheet = nil
+        }
+        if let sel = bridge.pendingSelect, sel.wcID == ref.id {
+            tab = .changes
+            let matching = Set(wc.entries.filter { e in
+                sel.paths.contains { p in e.path == p || e.path.hasPrefix(p + "/") }
+            }.map(\.path))
+            if !matching.isEmpty {
+                wc.selection = matching.count == 1 ? matching : Set([matching.sorted().first!])
+                if sel.openCommit {
+                    wc.checked = matching
+                }
+            }
+            bridge.pendingSelect = nil
         }
     }
 

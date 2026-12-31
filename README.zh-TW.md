@@ -41,7 +41,8 @@ cp -R dist/TrunkSVN.app /Applications/
 
 ## 後續規劃
 
-- [ ] Finder Sync 延伸功能（Finder 圖示狀態角標與右鍵 SVN 選單，需 Xcode 建置）
+- [x] Finder Sync 延伸功能（Finder 圖示狀態角標與右鍵 SVN 選單）
+- [x] 淺色 / 深色 / 跟隨系統外觀主題切換
 - [ ] 外部 Diff / 合併工具整合（VS Code、Beyond Compare、Kaleidoscope、FileMerge）
 - [ ] `.patch` / `.diff` 修補檔匯出與套用
 

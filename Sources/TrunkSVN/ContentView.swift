@@ -19,6 +19,8 @@ struct ContentView: View {
         }
         .onAppear {
             WindowRouter.shared.openMain = { openWindow(id: "main") }
+            FinderBridge.shared.openLogHandler = { target in openWindow(value: target) }
+            FinderBridge.shared.openCheckoutHandler = { showCheckout = true }
         }
         .sheet(isPresented: $showCheckout) {
             CheckoutSheet()
