@@ -82,6 +82,11 @@ public struct StatusEntry: Identifiable, Hashable, Sendable {
     public var reposProps: StatusKind?
     public var reposLockOwner: String?
     public var isDirectory: Bool
+    /// 所属 SVN 变更列表名称（例如 TortoiseSVN 约定的 "ignore-on-commit"）
+    public var changelist: String? = nil
+
+    public static let ignoreOnCommitChangelist = "ignore-on-commit"
+    public var isIgnoredOnCommit: Bool { changelist == Self.ignoreOnCommitChangelist }
 
     /// 综合状态：内容状态优先，内容正常但属性改了就显示属性状态
     public var effective: StatusKind {

@@ -47,12 +47,19 @@ final class WorkingCopyModel {
             let info = try await c.info(path)
             self.info = info
             let previous = Set(entries.map(\.path))
+            let prevIgnoredOnCommit = Set(entries.filter(\.isIgnoredOnCommit).map(\.path))
             let st = try await c.status(path, showUpdates: checkRemote, noIgnore: showIgnored, authURL: info.url)
             entries = st.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
-            // 新出现的条目按 TortoiseSVN 规则默认勾选（未版本化默认不勾）
+            // 新出现的条目按 TortoiseSVN 规则默认勾选（未版本化与 ignore-on-commit 默认不勾）
             let current = Set(entries.map(\.path))
             checked = checked.intersection(current)
-            for e in entries where !previous.contains(e.path) && e.effective.isCommittable { checked.insert(e.path) }
+            for e in entries where !previous.contains(e.path) && e.effective.isCommittable && !e.isIgnoredOnCommit {
+                checked.insert(e.path)
+            }
+            // 刚移入 ignore-on-commit 的条目自动取消勾选，避免误提交
+            for e in entries where e.isIgnoredOnCommit && !prevIgnoredOnCommit.contains(e.path) {
+                checked.remove(e.path)
+            }
             selection = selection.intersection(current)
             loadError = nil
             lastLoaded = Date()

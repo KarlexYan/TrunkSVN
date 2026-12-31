@@ -54,7 +54,9 @@ final class WorkspaceMonitor {
     /// 工作副本界面刷新完成后直接同步汇总数据，使左侧边栏角标与顶部状态栏 0 延迟保持一致
     func syncFromEntries(_ entries: [StatusEntry], for wcID: UUID, includeIncoming: Bool) {
         let local = entries.filter {
-            $0.effective != .normal && $0.effective != .none && $0.effective != .unversioned && $0.effective != .ignored
+            !$0.isIgnoredOnCommit
+                && $0.effective != .normal && $0.effective != .none
+                && $0.effective != .unversioned && $0.effective != .ignored
         }.count
         let conflicts = entries.filter(\.isConflicted).count
         let incoming = entries.filter(\.hasIncoming).count

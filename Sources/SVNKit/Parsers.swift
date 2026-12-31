@@ -5,11 +5,16 @@ enum SVNParsers {
     static func status(_ data: Data, wcRoot: String) throws -> [StatusEntry] {
         let root = try XNode.parse(data)
         var result: [StatusEntry] = []
-        var entries: [XNode] = []
-        for target in root.all("target") { entries += target.all("entry") }
-        for cl in root.all("changelist") { entries += cl.all("entry") }
+        var entries: [(node: XNode, changelist: String?)] = []
+        for target in root.all("target") {
+            for e in target.all("entry") { entries.append((e, nil)) }
+        }
+        for cl in root.all("changelist") {
+            let clName = cl["name"]
+            for e in cl.all("entry") { entries.append((e, clName)) }
+        }
         let rootPrefix = wcRoot.hasSuffix("/") ? wcRoot : wcRoot + "/"
-        for e in entries {
+        for (e, clName) in entries {
             guard let rawPath = e["path"], let wc = e.child("wc-status") else { continue }
             let abs = rawPath.hasPrefix("/") ? rawPath : (rootPrefix + rawPath)
             var rel = abs.hasPrefix(rootPrefix) ? String(abs.dropFirst(rootPrefix.count)) : abs
@@ -33,7 +38,8 @@ enum SVNParsers {
                 reposItem: repos.flatMap { StatusKind(rawValue: $0["item"] ?? "") },
                 reposProps: repos.flatMap { StatusKind(rawValue: $0["props"] ?? "") },
                 reposLockOwner: repos?.path("lock/owner")?.text,
-                isDirectory: isDir.boolValue
+                isDirectory: isDir.boolValue,
+                changelist: clName
             ))
         }
         return result

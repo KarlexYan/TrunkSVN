@@ -10,6 +10,15 @@ struct ChangesView: View {
     @Environment(OperationController.self) private var ops
     @Environment(\.openWindow) private var openWindow
     @State private var conflictEntry: StatusEntry?
+    @State private var showIgnoreOnCommit = false
+
+    private var regularEntries: [StatusEntry] {
+        wc.visibleEntries.filter { !$0.isIgnoredOnCommit }
+    }
+
+    private var ignoredOnCommitEntries: [StatusEntry] {
+        wc.visibleEntries.filter(\.isIgnoredOnCommit)
+    }
 
     private var activeEntry: StatusEntry? {
         guard wc.selection.count == 1, let path = wc.selection.first else { return nil }
@@ -61,10 +70,10 @@ struct ChangesView: View {
 
                 Menu {
                     Button(L("全选可见项", "Check All Visible")) {
-                        for e in wc.visibleEntries where e.effective != .normal { wc.checked.insert(e.path) }
+                        for e in regularEntries where e.effective != .normal { wc.checked.insert(e.path) }
                     }
                     Button(L("仅勾选已版本化改动", "Check Versioned Changes Only")) {
-                        wc.checked = Set(wc.entries.filter { $0.effective.isCommittable }.map(\.path))
+                        wc.checked = Set(wc.entries.filter { $0.effective.isCommittable && !$0.isIgnoredOnCommit }.map(\.path))
                     }
                     Button(L("全部取消勾选", "Uncheck All")) { wc.checked.removeAll() }
                     let checkedVersioned = wc.visibleEntries.filter {
@@ -91,7 +100,10 @@ struct ChangesView: View {
                 Toggle(L("检查远程(-u)", "Remote (-u)"), isOn: $wc.checkRemote)
                     .onChange(of: wc.checkRemote) { _, _ in Task { await wc.reload(ops) } }
                 Spacer()
-                Text(L("\(wc.visibleEntries.count) 项", "\(wc.visibleEntries.count) item(s)"))
+                let ignCount = ignoredOnCommitEntries.count
+                Text(ignCount > 0
+                     ? L("\(regularEntries.count) 项 (+\(ignCount) 忽略)", "\(regularEntries.count) (+\(ignCount) ignored)")
+                     : L("\(regularEntries.count) 项", "\(regularEntries.count) item(s)"))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             .toggleStyle(.checkbox)
@@ -124,20 +136,49 @@ struct ChangesView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             List(selection: $wc.selection) {
-                ForEach(wc.visibleEntries) { entry in
-                    StatusRow(entry: entry, isChecked: Binding(
-                        get: { wc.checked.contains(entry.path) },
-                        set: { on in
-                            if on { wc.checked.insert(entry.path) } else { wc.checked.remove(entry.path) }
+                if regularEntries.isEmpty && !ignoredOnCommitEntries.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.seal").foregroundStyle(.green)
+                        Text(L("没有待提交的本地改动", "No pending local changes to commit"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 6)
+                }
+
+                ForEach(regularEntries) { entry in
+                    entryRow(entry)
+                }
+
+                if !ignoredOnCommitEntries.isEmpty {
+                    Section {
+                        if showIgnoreOnCommit {
+                            ForEach(ignoredOnCommitEntries) { entry in
+                                entryRow(entry)
+                            }
                         }
-                    ))
-                    .tag(entry.path)
-                    .onTapGesture(count: 2) {
-                        if entry.isConflicted {
-                            conflictEntry = entry
-                        } else {
-                            wc.selection = [entry.path]
+                    } header: {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                showIgnoreOnCommit.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: showIgnoreOnCommit ? "chevron.down" : "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .frame(width: 10)
+                                Image(systemName: "eye.slash")
+                                    .font(.caption2)
+                                Text(L("提交时忽略 (ignore-on-commit) · \(ignoredOnCommitEntries.count) 项",
+                                       "Ignore on Commit (ignore-on-commit) · \(ignoredOnCommitEntries.count)"))
+                                    .font(.caption.weight(.medium))
+                                Spacer()
+                            }
+                            .foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .padding(.top, 4)
                     }
                 }
             }
@@ -149,6 +190,24 @@ struct ChangesView: View {
                    let e = wc.entries.first(where: { $0.path == p }), e.isConflicted {
                     conflictEntry = e
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func entryRow(_ entry: StatusEntry) -> some View {
+        StatusRow(entry: entry, isChecked: Binding(
+            get: { wc.checked.contains(entry.path) },
+            set: { on in
+                if on { wc.checked.insert(entry.path) } else { wc.checked.remove(entry.path) }
+            }
+        ))
+        .tag(entry.path)
+        .onTapGesture(count: 2) {
+            if entry.isConflicted {
+                conflictEntry = entry
+            } else {
+                wc.selection = [entry.path]
             }
         }
     }
@@ -254,6 +313,9 @@ struct ChangesView: View {
 
             let unversionedTargets = targets.filter { $0.item == .unversioned || $0.item == .ignored }
             let versionedTargets = targets.filter { $0.item != .unversioned && $0.item != .ignored }
+            let versionedFiles = versionedTargets.filter { !$0.isDirectory }
+            let addToIgnoreOnCommitTargets = versionedFiles.filter { !$0.isIgnoredOnCommit }
+            let removeFromIgnoreOnCommitTargets = versionedFiles.filter(\.isIgnoredOnCommit)
             let conflictedTargets = targets.filter(\.isConflicted)
             let hasLocked = targets.contains(where: \.lockToken)
 
@@ -289,6 +351,36 @@ struct ChangesView: View {
                 Button(updateTitle) {
                     let ps = versionedTargets.map(\.path)
                     Task { await WCActions.update(wc, paths: ps, ops: ops) }
+                }
+
+                if !addToIgnoreOnCommitTargets.isEmpty {
+                    let title = addToIgnoreOnCommitTargets.count > 1
+                        ? L("提交时忽略 (ignore-on-commit) (\(addToIgnoreOnCommitTargets.count) 项)",
+                            "Ignore on Commit (\(addToIgnoreOnCommitTargets.count) items)")
+                        : L("提交时忽略 (ignore-on-commit)", "Ignore on Commit (ignore-on-commit)")
+                    Button(title) {
+                        let ps = addToIgnoreOnCommitTargets.map(\.path)
+                        Task {
+                            if await ops.quick({ try await $0.changelistAdd(StatusEntry.ignoreOnCommitChangelist, paths: ps) }) {
+                                for p in ps { wc.checked.remove(p) }
+                                await wc.reload(ops)
+                            }
+                        }
+                    }
+                }
+                if !removeFromIgnoreOnCommitTargets.isEmpty {
+                    let title = removeFromIgnoreOnCommitTargets.count > 1
+                        ? L("移出「提交时忽略」列表 (\(removeFromIgnoreOnCommitTargets.count) 项)",
+                            "Remove from Ignore on Commit (\(removeFromIgnoreOnCommitTargets.count) items)")
+                        : L("移出「提交时忽略」列表", "Remove from Ignore on Commit")
+                    Button(title) {
+                        let ps = removeFromIgnoreOnCommitTargets.map(\.path)
+                        Task {
+                            if await ops.quick({ try await $0.changelistRemove(ps) }) {
+                                await wc.reload(ops)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -453,6 +545,14 @@ private struct StatusRow: View {
                     .help(L("远程已被 \(ro) 锁定", "Locked remotely by \(ro)"))
             }
 
+            if let cl = entry.changelist, !cl.isEmpty {
+                Text(cl)
+                    .font(.caption2)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(.secondary.opacity(0.16), in: Capsule())
+                    .foregroundStyle(.secondary)
+            }
+
             if entry.hasIncoming {
                 Text(L("远程有更新", "Incoming"))
                     .font(.caption2)
@@ -467,5 +567,6 @@ private struct StatusRow: View {
                 .frame(width: 72, alignment: .trailing)
         }
         .padding(.vertical, 1)
+        .opacity(entry.isIgnoredOnCommit ? 0.72 : 1.0)
     }
 }

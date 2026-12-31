@@ -179,13 +179,20 @@ final class FinderBridge {
                     switch e.effective {
                     case .modified, .replaced, .missing, .obstructed, .incomplete:
                         exact[p] = "modified"
-                        propagateToAncestors(of: p, badge: "modified")
+                        // ignore-on-commit 的本地配置改动不再把父目录整棵标红，避免项目文件夹常年挂红叹号
+                        if !e.isIgnoredOnCommit {
+                            propagateToAncestors(of: p, badge: "modified")
+                        }
                     case .deleted:
                         exact[p] = "deleted"
-                        propagateToAncestors(of: p, badge: "modified")
+                        if !e.isIgnoredOnCommit {
+                            propagateToAncestors(of: p, badge: "modified")
+                        }
                     case .added:
                         exact[p] = "added"
-                        propagateToAncestors(of: p, badge: "added")
+                        if !e.isIgnoredOnCommit {
+                            propagateToAncestors(of: p, badge: "added")
+                        }
                     case .normal, .none, .external, .merged:
                         if e.lockToken {
                             exact[p] = "locked"

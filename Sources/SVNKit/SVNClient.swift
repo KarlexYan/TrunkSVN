@@ -459,6 +459,18 @@ public final class SVNClient: Sendable {
         try await propset("svn:ignore", value: lines.joined(separator: "\n") + "\n", path: dir)
     }
 
+    /// 将已版本化文件加入指定变更列表（如 TortoiseSVN 约定的 "ignore-on-commit"）
+    public func changelistAdd(_ name: String, paths: [String]) async throws {
+        guard !paths.isEmpty else { return }
+        try await run(["changelist", name] + paths.map(Self.pegSafe))
+    }
+
+    /// 将文件从其所属的 SVN 变更列表中移出
+    public func changelistRemove(_ paths: [String]) async throws {
+        guard !paths.isEmpty else { return }
+        try await run(["changelist", "--remove"] + paths.map(Self.pegSafe))
+    }
+
     // MARK: - 工具
 
     /// 从 "Committed revision 12." / "At revision 12." / "Updated to revision 12." 中取版本号
