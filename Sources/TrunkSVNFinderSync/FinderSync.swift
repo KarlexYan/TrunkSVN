@@ -170,47 +170,81 @@ final class FinderSync: FIFinderSync {
 
     override var toolbarItemName: String { "TrunkSVN" }
     override var toolbarItemToolTip: String { t("TrunkSVN 快捷操作", "TrunkSVN 快捷操作", "TrunkSVN Actions") }
-    override var toolbarItemImage: NSImage { BadgeArt.toolbarBranchIcon() }
+    override var toolbarItemImage: NSImage { BadgeArt.toolbarLogoIcon() }
 
     // MARK: - Finder 右键菜单（对标 TortoiseSVN：更新 + 提交 + TrunkSVN 子菜单）
 
     override func menu(for menuKind: FIMenuKind) -> NSMenu {
         let menu = NSMenu(title: "TrunkSVN")
+        let isDark = BadgeArt.isSystemDarkMode()
         let paths = targetPaths(for: menuKind)
         guard !paths.isEmpty else {
-            let item = makeItem(t("检出仓库 (Checkout)…", "檢出倉庫 (Checkout)…", "SVN Checkout…"), cmd: "checkout", paths: [])
+            let item = makeItem(
+                t("检出仓库…", "檢出倉庫…", "SVN Checkout…"),
+                cmd: "checkout", paths: [], symbol: "square.and.arrow.down", isDark: isDark
+            )
             menu.addItem(item)
             return menu
         }
 
+        lock.lock()
+        let snap = snapshot
+        lock.unlock()
+
+        let fm = FileManager.default
+        var hasFile = false
+        var hasDir = false
+        var hasUnversioned = false
+        var hasVersionedFile = false
+        for p in paths {
+            var isDirObj: ObjCBool = false
+            let isDir = fm.fileExists(atPath: p, isDirectory: &isDirObj) && isDirObj.boolValue
+            let badge = badgeIdentifier(for: p, in: snap)
+            let isUnversioned = (badge == "unversioned" || badge.isEmpty)
+            if isDir {
+                hasDir = true
+            } else {
+                hasFile = true
+                if !isUnversioned { hasVersionedFile = true }
+            }
+            if isUnversioned { hasUnversioned = true }
+        }
+
         // 高频顶层入口：SVN 更新 / SVN 提交…
-        menu.addItem(makeItem(t("SVN 更新 (Update)", "SVN 更新 (Update)", "SVN Update"), cmd: "update", paths: paths, symbol: "arrow.down.circle"))
-        menu.addItem(makeItem(t("SVN 提交… (Commit)", "SVN 提交… (Commit)", "SVN Commit…"), cmd: "commit", paths: paths, symbol: "arrow.up.circle"))
+        menu.addItem(makeItem(t("SVN 更新", "SVN 更新", "SVN Update"), cmd: "update", paths: paths, symbol: "arrow.down.circle", isDark: isDark))
+        menu.addItem(makeItem(t("SVN 提交…", "SVN 提交…", "SVN Commit…"), cmd: "commit", paths: paths, symbol: "arrow.up.circle", isDark: isDark))
 
         // 其余完整 SVN 操作收进 TrunkSVN 二级子菜单，不刷屏 Finder 右键菜单
         let subRoot = NSMenuItem(title: "TrunkSVN", action: nil, keyEquivalent: "")
-        subRoot.image = BadgeArt.toolbarBranchIcon()
+        subRoot.image = BadgeArt.appMenuIcon()
         let sub = NSMenu(title: "TrunkSVN")
 
-        sub.addItem(makeItem(t("显示日志 (Show Log)", "顯示日誌 (Show Log)", "Show Log"), cmd: "log", paths: [paths[0]], symbol: "clock.arrow.circlepath"))
-        sub.addItem(makeItem(t("对比差异 (Diff)", "對比差異 (Diff)", "Diff with BASE"), cmd: "diff", paths: [paths[0]], symbol: "doc.text.magnifyingglass"))
+        sub.addItem(makeItem(t("显示日志", "顯示日誌", "Show Log"), cmd: "log", paths: [paths[0]], symbol: "clock.arrow.circlepath", isDark: isDark))
+        sub.addItem(makeItem(t("对比差异", "對比差異", "Diff with BASE"), cmd: "diff", paths: [paths[0]], symbol: "doc.text.magnifyingglass", isDark: isDark))
         sub.addItem(.separator())
-        sub.addItem(makeItem(t("添加到 SVN (Add)", "添加到 SVN (Add)", "Add to SVN"), cmd: "add", paths: paths, symbol: "plus.circle"))
-        sub.addItem(makeItem(t("还原 (Revert)…", "還原 (Revert)…", "Revert…"), cmd: "revert", paths: paths, symbol: "arrow.uturn.backward"))
-        sub.addItem(makeItem(t("删除 (Delete)…", "刪除 (Delete)…", "Delete…"), cmd: "delete", paths: paths, symbol: "trash"))
+
+        if hasDir || hasUnversioned {
+            sub.addItem(makeItem(t("添加到 SVN", "新增至 SVN", "Add to SVN"), cmd: "add", paths: paths, symbol: "plus.circle", isDark: isDark))
+        }
+        sub.addItem(makeItem(t("还原…", "還原…", "Revert…"), cmd: "revert", paths: paths, symbol: "arrow.uturn.backward", isDark: isDark))
+        sub.addItem(makeItem(t("删除…", "刪除…", "Delete…"), cmd: "delete", paths: paths, symbol: "trash", isDark: isDark))
+
+        if hasVersionedFile || (hasFile && !hasDir) {
+            sub.addItem(.separator())
+            sub.addItem(makeItem(t("获取锁…", "取得鎖…", "Get Lock…"), cmd: "lock", paths: paths, symbol: "lock", isDark: isDark))
+            sub.addItem(makeItem(t("释放锁", "釋放鎖", "Release Lock"), cmd: "unlock", paths: paths, symbol: "lock.open", isDark: isDark))
+        }
+
         sub.addItem(.separator())
-        sub.addItem(makeItem(t("获取锁 (Lock)…", "取得鎖 (Lock)…", "Get Lock…"), cmd: "lock", paths: paths, symbol: "lock"))
-        sub.addItem(makeItem(t("释放锁 (Unlock)", "釋放鎖 (Unlock)", "Release Lock"), cmd: "unlock", paths: paths, symbol: "lock.open"))
+        sub.addItem(makeItem(t("创建分支 / 标签…", "建立分支 / 標籤…", "Branch / Tag…"), cmd: "branch", paths: [paths[0]], symbol: "arrow.triangle.branch", isDark: isDark))
+        sub.addItem(makeItem(t("切换分支…", "切換分支…", "Switch…"), cmd: "switch", paths: [paths[0]], symbol: "arrow.left.arrow.right", isDark: isDark))
+        sub.addItem(makeItem(t("合并…", "合併…", "Merge…"), cmd: "merge", paths: [paths[0]], symbol: "arrow.triangle.merge", isDark: isDark))
+        sub.addItem(makeItem(t("清理…", "清理…", "Cleanup…"), cmd: "cleanup", paths: [paths[0]], symbol: "sparkles", isDark: isDark))
+        sub.addItem(makeItem(t("重定位…", "重定位…", "Relocate…"), cmd: "relocate", paths: [paths[0]], symbol: "link", isDark: isDark))
         sub.addItem(.separator())
-        sub.addItem(makeItem(t("创建分支 / 标签…", "建立分支 / 標籤…", "Branch / Tag…"), cmd: "branch", paths: [paths[0]], symbol: "arrow.triangle.branch"))
-        sub.addItem(makeItem(t("切换分支 (Switch)…", "切換分支 (Switch)…", "Switch…"), cmd: "switch", paths: [paths[0]], symbol: "arrow.left.arrow.right"))
-        sub.addItem(makeItem(t("合并 (Merge)…", "合併 (Merge)…", "Merge…"), cmd: "merge", paths: [paths[0]], symbol: "arrow.triangle.merge"))
-        sub.addItem(makeItem(t("清理 (Cleanup)…", "清理 (Cleanup)…", "Cleanup…"), cmd: "cleanup", paths: [paths[0]], symbol: "sparkles"))
-        sub.addItem(makeItem(t("重定位 (Relocate)…", "重定位 (Relocate)…", "Relocate…"), cmd: "relocate", paths: [paths[0]], symbol: "link"))
-        sub.addItem(.separator())
-        sub.addItem(makeItem(t("仓库浏览器 (Repo Browser)", "倉庫瀏覽器 (Repo Browser)", "Repo Browser"), cmd: "repoBrowser", paths: [paths[0]], symbol: "globe"))
-        sub.addItem(makeItem(t("检出新仓库 (Checkout)…", "檢出新倉庫 (Checkout)…", "Checkout…"), cmd: "checkout", paths: [], symbol: "square.and.arrow.down"))
-        sub.addItem(makeItem(t("在 TrunkSVN 中打开", "在 TrunkSVN 中打開", "Open in TrunkSVN"), cmd: "open", paths: [paths[0]], symbol: "macwindow"))
+        sub.addItem(makeItem(t("仓库浏览器", "倉庫瀏覽器", "Repo Browser"), cmd: "repoBrowser", paths: [paths[0]], symbol: "globe", isDark: isDark))
+        sub.addItem(makeItem(t("检出新仓库…", "檢出新倉庫…", "Checkout…"), cmd: "checkout", paths: [], symbol: "square.and.arrow.down", isDark: isDark))
+        sub.addItem(makeItem(t("在 TrunkSVN 中打开", "在 TrunkSVN 中開啟", "Open in TrunkSVN"), cmd: "open", paths: [paths[0]], symbol: "macwindow", isDark: isDark))
 
         subRoot.submenu = sub
         menu.addItem(subRoot)
@@ -230,13 +264,12 @@ final class FinderSync: FIFinderSync {
         return []
     }
 
-    private func makeItem(_ title: String, cmd: String, paths: [String], symbol: String? = nil) -> NSMenuItem {
+    private func makeItem(_ title: String, cmd: String, paths: [String], symbol: String? = nil, isDark: Bool) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: #selector(handleMenuAction(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = MenuActionPayload(cmd: cmd, paths: paths)
-        if let symbol, let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
-            img.isTemplate = true
-            item.image = img
+        if let symbol {
+            item.image = BadgeArt.menuSymbol(symbol, isDark: isDark)
         }
         return item
     }
@@ -370,15 +403,220 @@ private enum BadgeArt {
         }
     }
 
-    static func toolbarBranchIcon() -> NSImage {
-        if let img = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "TrunkSVN") {
-            img.isTemplate = true
-            return img
+    private static let cacheLock = NSLock()
+    private static var symbolCache: [String: NSImage] = [:]
+    private static var cachedAppMenuIcon: NSImage?
+    private static var cachedToolbarIcon: NSImage?
+
+    /// 实时检测系统 Finder 所处的深浅色模式（支持切换深/浅色即时生效）
+    static func isSystemDarkMode() -> Bool {
+        CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
+        if let style = CFPreferencesCopyAppValue("AppleInterfaceStyle" as CFString, kCFPreferencesAnyApplication) as? String {
+            return style.caseInsensitiveCompare("Dark") == .orderedSame
         }
-        return NSImage(size: NSSize(width: 16, height: 16))
+        if let style = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") {
+            return style.caseInsensitiveCompare("Dark") == .orderedSame
+        }
+        if let app = NSApp {
+            return app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+        return false
     }
 
-    private static func render(px: Int, draw: (CGContext, CGFloat) -> Void) -> NSImage {
+    /// 显式按 2x Retina 渲染菜单 SF Symbol 到 16×16pt 居中画布，绕过 FinderSync XPC 丢失 isTemplate 变黑的问题
+    static func menuSymbol(_ name: String, isDark: Bool) -> NSImage {
+        let key = "\(name)|\(isDark ? "d" : "l")"
+        cacheLock.lock()
+        if let cached = symbolCache[key] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let color = isDark
+            ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.90)
+            : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.78)
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+
+        guard let sym = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg) else {
+            return NSImage(size: NSSize(width: 16, height: 16))
+        }
+
+        let pt: CGFloat = 16
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = NSSize(width: pt, height: pt)
+
+        NSGraphicsContext.saveGraphicsState()
+        if let gctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = gctx
+            gctx.imageInterpolation = .high
+            let s = sym.size
+            let maxDim: CGFloat = 15.0
+            let scale = min(1.0, maxDim / max(s.width, s.height, 1))
+            let w = s.width * scale
+            let h = s.height * scale
+            sym.draw(in: NSRect(x: (pt - w) / 2, y: (pt - h) / 2, width: w, height: h),
+                     from: .zero, operation: .sourceOver, fraction: 1.0)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        let img = NSImage(size: NSSize(width: pt, height: pt))
+        img.addRepresentation(rep)
+        img.isTemplate = false
+
+        cacheLock.lock()
+        symbolCache[key] = img
+        cacheLock.unlock()
+        return img
+    }
+
+    /// 16×16pt Retina 全彩 TrunkSVN 应用图标（C2-C 苹果白底圆角方 + 蓝青 Y 树干），在深/浅色与蓝色高亮下都清晰锐利
+    static func appMenuIcon() -> NSImage {
+        cacheLock.lock()
+        if let cached = cachedAppMenuIcon {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let px = 64
+        let rep = makePixelBitmap(px: px) { ctx, s in
+            let m = s * 0.05
+            let rect = CGRect(x: m, y: m, width: s - m * 2, height: s - m * 2)
+            let sqPath = squirclePath(in: rect, radius: rect.width * 0.235)
+            let cs = CGColorSpaceCreateDeviceRGB()
+
+            ctx.saveGState()
+            ctx.addPath(sqPath)
+            ctx.clip()
+            let bg = CGGradient(colorsSpace: cs, colors: [
+                CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0),
+                CGColor(red: 0.96, green: 0.97, blue: 0.985, alpha: 1.0),
+                CGColor(red: 0.92, green: 0.935, blue: 0.955, alpha: 1.0),
+            ] as CFArray, locations: [0.0, 0.55, 1.0])!
+            ctx.drawLinearGradient(bg, start: CGPoint(x: rect.midX, y: rect.maxY), end: CGPoint(x: rect.midX, y: rect.minY), options: [])
+            ctx.restoreGState()
+
+            ctx.addPath(sqPath)
+            ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.14))
+            ctx.setLineWidth(s * 0.03)
+            ctx.strokePath()
+
+            let maskRep = makeYMaskBitmap(px: px)
+            guard let mask = maskRep.cgImage else { return }
+            ctx.saveGState()
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.clip(to: CGRect(x: 0, y: 0, width: s, height: s), mask: mask)
+            let grad = CGGradient(colorsSpace: cs, colors: [
+                CGColor(red: 0.0, green: 0.42, blue: 0.96, alpha: 1),
+                CGColor(red: 0.05, green: 0.57, blue: 0.98, alpha: 1),
+                CGColor(red: 0.12, green: 0.78, blue: 0.62, alpha: 1),
+            ] as CFArray, locations: [0.0, 0.46, 1.0])!
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: s * 0.315, y: s * 0.24),
+                end: CGPoint(x: s * 0.80, y: s * 0.74),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
+        }
+        rep.size = NSSize(width: 16, height: 16)
+        let img = NSImage(size: NSSize(width: 16, height: 16))
+        img.addRepresentation(rep)
+        img.isTemplate = false
+
+        cacheLock.lock()
+        cachedAppMenuIcon = img
+        cacheLock.unlock()
+        return img
+    }
+
+    /// Finder 顶部工具栏模板图标（C2-C Y 树干单色剪影，自动跟随工具栏深浅色）
+    static func toolbarLogoIcon() -> NSImage {
+        cacheLock.lock()
+        if let cached = cachedToolbarIcon {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let rep = makeYMaskBitmap(px: 36, insetScale: 1.08)
+        rep.size = NSSize(width: 18, height: 18)
+        let img = NSImage(size: NSSize(width: 18, height: 18))
+        img.addRepresentation(rep)
+        img.isTemplate = true
+
+        cacheLock.lock()
+        cachedToolbarIcon = img
+        cacheLock.unlock()
+        return img
+    }
+
+    private static func makeYMaskBitmap(px: Int, insetScale: CGFloat = 1.0) -> NSBitmapImageRep {
+        makePixelBitmap(px: px) { mctx, ms in
+            let xMid = ms * 0.50
+            let dx = ms * 0.185 * insetScale
+            let xL = xMid - dx, xR = xMid + dx
+            let yBot = ms * (0.50 - 0.26 * insetScale)
+            let yFork = ms * (0.50 - 0.07 * insetScale)
+            let yTop = ms * (0.50 + 0.24 * insetScale)
+            let stroke = ms * 0.088
+            let outerR = ms * 0.112
+            let innerR = ms * 0.044
+
+            mctx.setStrokeColor(CGColor(gray: 0, alpha: 1))
+            mctx.setFillColor(CGColor(gray: 0, alpha: 1))
+            mctx.setLineWidth(stroke)
+            mctx.setLineCap(.round)
+            mctx.setLineJoin(.round)
+
+            mctx.move(to: CGPoint(x: xMid, y: yBot))
+            mctx.addLine(to: CGPoint(x: xMid, y: yFork))
+            mctx.move(to: CGPoint(x: xMid, y: yFork))
+            mctx.addCurve(to: CGPoint(x: xL, y: yTop),
+                          control1: CGPoint(x: xMid, y: ms * (0.50 + 0.07 * insetScale)),
+                          control2: CGPoint(x: xL, y: ms * (0.50 + 0.08 * insetScale)))
+            mctx.move(to: CGPoint(x: xMid, y: yFork))
+            mctx.addCurve(to: CGPoint(x: xR, y: yTop),
+                          control1: CGPoint(x: xMid, y: ms * (0.50 + 0.07 * insetScale)),
+                          control2: CGPoint(x: xR, y: ms * (0.50 + 0.08 * insetScale)))
+            mctx.strokePath()
+
+            let nodes = [CGPoint(x: xMid, y: yBot), CGPoint(x: xL, y: yTop), CGPoint(x: xR, y: yTop)]
+            for pt in nodes {
+                mctx.fillEllipse(in: CGRect(x: pt.x - outerR, y: pt.y - outerR, width: outerR * 2, height: outerR * 2))
+            }
+            mctx.setBlendMode(.clear)
+            for pt in nodes {
+                mctx.fillEllipse(in: CGRect(x: pt.x - innerR, y: pt.y - innerR, width: innerR * 2, height: innerR * 2))
+            }
+        }
+    }
+
+    private static func squirclePath(in rect: CGRect, radius: CGFloat) -> CGPath {
+        let p = CGMutablePath()
+        let x0 = rect.minX, y0 = rect.minY, x1 = rect.maxX, y1 = rect.maxY
+        let r = radius, k: CGFloat = r * 1.28
+        p.move(to: CGPoint(x: x0 + k, y: y1))
+        p.addLine(to: CGPoint(x: x1 - k, y: y1))
+        p.addCurve(to: CGPoint(x: x1, y: y1 - k), control1: CGPoint(x: x1 - r * 0.25, y: y1), control2: CGPoint(x: x1, y: y1 - r * 0.25))
+        p.addLine(to: CGPoint(x: x1, y: y0 + k))
+        p.addCurve(to: CGPoint(x: x1 - k, y: y0), control1: CGPoint(x: x1, y: y0 + r * 0.25), control2: CGPoint(x: x1 - r * 0.25, y: y0))
+        p.addLine(to: CGPoint(x: x0 + k, y: y0))
+        p.addCurve(to: CGPoint(x: x0, y: y0 + k), control1: CGPoint(x: x0 + r * 0.25, y: y0), control2: CGPoint(x: x0, y: y0 + r * 0.25))
+        p.addLine(to: CGPoint(x: x0, y: y1 - k))
+        p.addCurve(to: CGPoint(x: x0 + k, y: y1), control1: CGPoint(x: x0, y: y1 - r * 0.25), control2: CGPoint(x: x0 + r * 0.25, y: y1))
+        p.closeSubpath()
+        return p
+    }
+
+    private static func makePixelBitmap(px: Int, draw: (CGContext, CGFloat) -> Void) -> NSBitmapImageRep {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -390,6 +628,11 @@ private enum BadgeArt {
         ctx.setShouldAntialias(true)
         draw(ctx, CGFloat(px))
         NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+
+    private static func render(px: Int, draw: (CGContext, CGFloat) -> Void) -> NSImage {
+        let rep = makePixelBitmap(px: px, draw: draw)
         let img = NSImage(size: NSSize(width: 16, height: 16))
         img.addRepresentation(rep)
         return img
