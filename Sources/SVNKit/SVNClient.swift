@@ -103,7 +103,7 @@ public final class SVNClient: Sendable {
             let message = Self.extractError(err)
             let host = key ?? authURL ?? ""
 
-            if Self.isCertError(err) {
+            if Self.isCertError(err, trustAlreadyEnabled: config.trustServerCert) {
                 throw SVNError.certificateFailed(host: host, message: message)
             }
             if Self.isAuthError(err), let key, attempt <= 4 {
@@ -134,8 +134,10 @@ public final class SVNClient: Sendable {
         s.contains("E170001") || s.contains("E215004")
     }
 
-    static func isCertError(_ s: String) -> Bool {
-        s.contains("E230001") || s.contains("certificate verification failed")
+    static func isCertError(_ s: String, trustAlreadyEnabled: Bool = false) -> Bool {
+        s.contains("E230001")
+            || s.contains("certificate verification failed")
+            || (!trustAlreadyEnabled && s.contains("E120171"))
     }
 
     // MARK: - 查询类

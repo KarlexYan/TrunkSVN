@@ -206,6 +206,13 @@ echo "==> 4. 组装 $APP ..."
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$EXT_APP/Contents/MacOS"
 cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
+# SwiftPM 默认把 Mach-O sdk 写成 deployment target (14.0)，导致 macOS 26/27 退回旧版兼容窗口；
+# 用 vtool 写回真实构建 SDK 版本，即可启用 macOS 26/27 原生悬浮 Liquid Glass 侧边栏与工具栏
+SDK_VER="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
+if [ -n "$SDK_VER" ]; then
+    xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace \
+        -output "$APP/Contents/MacOS/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
+fi
 cp "$DIST/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 rm -f "$DIST/AppIcon.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"

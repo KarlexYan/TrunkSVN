@@ -18,6 +18,7 @@ struct RepoBrowserView: View {
     @State private var history: [String] = []
     @State private var loading = false
     @State private var error: String?
+    @State private var isCertError = false
     @State private var checkoutURL: CheckoutRequest?
     @State private var previewFile: PreviewPayload?
 
@@ -46,7 +47,7 @@ struct RepoBrowserView: View {
             contentArea
         }
         .navigationTitle(L("仓库浏览器", "Repo Browser"))
-        .navigationSubtitle(currentURL)
+        .navigationSubtitle(currentURL.removingPercentEncoding ?? currentURL)
         .onAppear {
             let start = initialURL ?? model.repoURLs.first ?? model.recentURLs.first ?? ""
             if !start.isEmpty && currentURL.isEmpty {
@@ -87,14 +88,15 @@ struct RepoBrowserView: View {
                 .disabled(currentURL.isEmpty || currentURL == rootURL || currentURL.urlParent == currentURL)
                 .help(L("上级目录", "Up"))
 
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 TextField(L("输入仓库 URL（https://、svn://、file://）", "Enter repository URL (https://, svn://, file://)"), text: $urlInput)
                     .textFieldStyle(.plain)
+                    .frame(maxWidth: .infinity)
                     .onSubmit { Task { await navigate(to: urlInput.trimmingCharacters(in: .whitespaces), recordHistory: true) } }
                 if !model.recentURLs.isEmpty {
                     Menu {
                         ForEach(model.recentURLs.prefix(15), id: \.self) { u in
-                            Button(u) {
+                            Button(u.removingPercentEncoding ?? u) {
                                 urlInput = u
                                 Task { await navigate(to: u, recordHistory: true) }
                             }
@@ -103,7 +105,7 @@ struct RepoBrowserView: View {
                         Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
                     }
                     .menuStyle(.borderlessButton)
-                    .frame(width: 22)
+                    .fixedSize()
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 5)
@@ -196,7 +198,16 @@ struct RepoBrowserView: View {
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
                 Text(error).foregroundStyle(.secondary).multilineTextAlignment(.center).textSelection(.enabled)
-                Button(L("重试", "Retry")) { Task { await reload() } }
+                HStack(spacing: 10) {
+                    if isCertError && !model.trustServerCert {
+                        Button(L("信任服务器证书并重试", "Trust Certificate & Retry")) {
+                            model.trustServerCert = true
+                            Task { await reload() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    Button(L("重试", "Retry")) { Task { await reload() } }
+                }
             }
             .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -326,7 +337,12 @@ struct RepoBrowserView: View {
             entries = try await c.list(currentURL, revision: parsedRevision, authURL: currentURL)
             model.noteURL(currentURL)
             error = nil
+            isCertError = false
+        } catch SVNError.certificateFailed(let h, let m) {
+            isCertError = true
+            self.error = SVNError.certificateFailed(host: h, message: m).localizedDescription
         } catch {
+            isCertError = false
             self.error = error.localizedDescription
         }
     }

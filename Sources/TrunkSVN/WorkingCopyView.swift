@@ -150,7 +150,7 @@ struct WorkingCopyView: View {
             }
         }
         .navigationTitle(ref.name)
-        .navigationSubtitle(wc.info?.relativeURL ?? ref.path)
+        .navigationSubtitle((wc.info?.relativeURL ?? ref.path).removingPercentEncoding ?? (wc.info?.relativeURL ?? ref.path))
         .toolbar { toolbar }
         .task(id: model.refreshToken) {
             await wc.reload(ops)
@@ -242,7 +242,8 @@ struct WCHeader: View {
         HStack(spacing: 14) {
             Image(systemName: "folder.badge.gearshape").font(.title2).foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 2) {
-                Text(wc.info?.url ?? "…").font(.callout).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                Text((wc.info?.url ?? "…").removingPercentEncoding ?? (wc.info?.url ?? "…"))
+                    .font(.callout).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
                 Text(wc.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
