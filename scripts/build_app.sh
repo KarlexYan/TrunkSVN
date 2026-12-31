@@ -12,6 +12,14 @@ SIGN_ID="${SIGN_IDENTITY:--}"
 
 cd "$ROOT"
 
+# 若本机刚装好 Xcode 尚未同意许可协议，回退到已授权的 CommandLineTools 编译
+if ! swift --version >/dev/null 2>&1; then
+    if [ -d "/Library/Developer/CommandLineTools" ]; then
+        export DEVELOPER_DIR="/Library/Developer/CommandLineTools"
+        echo "   检测到 Xcode 尚未完成首次许可确认，临时使用 CommandLineTools 编译（稍后可运行 sudo xcodebuild -license）"
+    fi
+fi
+
 echo "==> 1. 生成应用图标..."
 rm -rf "$ICONSET"
 mkdir -p "$ICONSET"
@@ -34,8 +42,24 @@ let sizes: [(Int, String)] = [
     (1024, "icon_512x512@2x.png"),
 ]
 
-func renderIcon(px: Int) -> Data {
-    let s = CGFloat(px)
+func squirclePath(in rect: CGRect, radius: CGFloat) -> CGPath {
+    let p = CGMutablePath()
+    let x0 = rect.minX, y0 = rect.minY, x1 = rect.maxX, y1 = rect.maxY
+    let r = radius, k: CGFloat = r * 1.28
+    p.move(to: CGPoint(x: x0 + k, y: y1))
+    p.addLine(to: CGPoint(x: x1 - k, y: y1))
+    p.addCurve(to: CGPoint(x: x1, y: y1 - k), control1: CGPoint(x: x1 - r * 0.25, y: y1), control2: CGPoint(x: x1, y: y1 - r * 0.25))
+    p.addLine(to: CGPoint(x: x1, y: y0 + k))
+    p.addCurve(to: CGPoint(x: x1 - k, y: y0), control1: CGPoint(x: x1, y: y0 + r * 0.25), control2: CGPoint(x: x1 - r * 0.25, y: y0))
+    p.addLine(to: CGPoint(x: x0 + k, y: y0))
+    p.addCurve(to: CGPoint(x: x0, y: y0 + k), control1: CGPoint(x: x0 + r * 0.25, y: y0), control2: CGPoint(x: x0, y: y0 + r * 0.25))
+    p.addLine(to: CGPoint(x: x0, y: y1 - k))
+    p.addCurve(to: CGPoint(x: x0 + k, y: y1), control1: CGPoint(x: x0, y: y1 - r * 0.25), control2: CGPoint(x: x0 + r * 0.25, y: y1))
+    p.closeSubpath()
+    return p
+}
+
+func makeBitmap(_ px: Int, draw: (CGContext, CGFloat) -> Void) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px,
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -43,91 +67,108 @@ func renderIcon(px: Int) -> Data {
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     let ctx = NSGraphicsContext.current!.cgContext
-
-    // 圆角矩形背景（macOS Big Sur+ 图标比例）
-    let margin = s * 0.08
-    let rect = CGRect(x: margin, y: margin, width: s - margin * 2, height: s - margin * 2)
-    let radius = rect.width * 0.225
-    let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-
-    ctx.saveGState()
-    ctx.addPath(path)
-    ctx.clip()
-
-    // 渐变：清爽的蓝绿渐变（致敬 TortoiseSVN 的绿 + macOS 的蓝）
-    let cs = CGColorSpaceCreateDeviceRGB()
-    let colors = [
-        CGColor(red: 0.10, green: 0.62, blue: 0.56, alpha: 1.0),
-        CGColor(red: 0.07, green: 0.36, blue: 0.58, alpha: 1.0),
-    ] as CFArray
-    let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 1.0])!
-    ctx.drawLinearGradient(grad, start: CGPoint(x: rect.minX, y: rect.maxY), end: CGPoint(x: rect.maxX, y: rect.minY), options: [])
-
-    // 顶部柔和光泽
-    let gloss = CGGradient(colorsSpace: cs, colors: [
-        CGColor(red: 1, green: 1, blue: 1, alpha: 0.22),
-        CGColor(red: 1, green: 1, blue: 1, alpha: 0.0),
-    ] as CFArray, locations: [0.0, 1.0])!
-    ctx.drawLinearGradient(gloss, start: CGPoint(x: rect.midX, y: rect.maxY), end: CGPoint(x: rect.midX, y: rect.midY), options: [])
-    ctx.restoreGState()
-
-    // 细边框
-    ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.25))
-    ctx.setLineWidth(max(1, s * 0.012))
-    ctx.addPath(path)
-    ctx.strokePath()
-
-    // 绘分支树图形
-    let lw = max(1.5, s * 0.055)
-    ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.95))
-    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.98))
-    ctx.setLineWidth(lw)
-    ctx.setLineCap(.round)
-
-    let xMain = s * 0.36
-    let xBranch = s * 0.64
-    let yBottom = s * 0.36
-    let yMid = s * 0.53
-    let yTop = s * 0.72
-
-    // 主干线
-    ctx.move(to: CGPoint(x: xMain, y: yBottom))
-    ctx.addLine(to: CGPoint(x: xMain, y: yTop))
-    ctx.strokePath()
-
-    // 分支曲线
-    ctx.move(to: CGPoint(x: xMain, y: yBottom + s * 0.04))
-    ctx.addCurve(
-        to: CGPoint(x: xBranch, y: yMid + s * 0.09),
-        control1: CGPoint(x: xMain, y: yMid),
-        control2: CGPoint(x: xBranch, y: yMid - s * 0.05))
-    ctx.strokePath()
-
-    // 节点圆点
-    let r = max(2, s * 0.068)
-    let nodes = [
-        CGPoint(x: xMain, y: yBottom),
-        CGPoint(x: xMain, y: yTop),
-        CGPoint(x: xBranch, y: yMid + s * 0.11),
-    ]
-    for pt in nodes {
-        ctx.fillEllipse(in: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
-    }
-
-    // 底部 "SVN" 字样（大尺寸清晰显示）
-    if px >= 64 {
-        let font = NSFont.systemFont(ofSize: s * 0.155, weight: .heavy)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white.withAlphaComponent(0.92),
-            .kern: s * 0.015,
-        ]
-        let str = NSAttributedString(string: "SVN", attributes: attrs)
-        let sz = str.size()
-        str.draw(at: NSPoint(x: (s - sz.width) / 2, y: s * 0.145))
-    }
-
+    ctx.setAllowsAntialiasing(true)
+    ctx.setShouldAntialias(true)
+    draw(ctx, CGFloat(px))
     NSGraphicsContext.restoreGraphicsState()
+    return rep
+}
+
+/// 方案 C2-C：Apple 极简白底 + 严格左右镜像三环 Y 树干 + 蓝→青绿丝滑渐变
+func renderIcon(px: Int) -> Data {
+    let rep = makeBitmap(px) { ctx, s in
+        let m = s * 0.095
+        let rect = CGRect(x: m, y: m, width: s - m * 2, height: s - m * 2)
+        let sqPath = squirclePath(in: rect, radius: rect.width * 0.225)
+        let cs = CGColorSpaceCreateDeviceRGB()
+
+        // 柔和 macOS 底部投影
+        if px >= 32 {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.015), blur: s * 0.032, color: CGColor(gray: 0, alpha: 0.20))
+            ctx.addPath(sqPath)
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fillPath()
+            ctx.restoreGState()
+        }
+
+        // 纯白微灰苹果基底渐变
+        ctx.saveGState()
+        ctx.addPath(sqPath)
+        ctx.clip()
+        let bg = CGGradient(colorsSpace: cs, colors: [
+            CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0),
+            CGColor(red: 0.968, green: 0.974, blue: 0.984, alpha: 1.0),
+            CGColor(red: 0.928, green: 0.938, blue: 0.955, alpha: 1.0),
+        ] as CFArray, locations: [0.0, 0.55, 1.0])!
+        ctx.drawLinearGradient(bg, start: CGPoint(x: rect.midX, y: rect.maxY), end: CGPoint(x: rect.midX, y: rect.minY), options: [])
+        ctx.restoreGState()
+
+        // 极细外轮廓描边
+        ctx.addPath(sqPath)
+        ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.07))
+        ctx.setLineWidth(max(0.75, s * 0.004))
+        ctx.strokePath()
+
+        // 严格左右镜像 Y 骨架参数
+        let xMid = s * 0.50
+        let dx = s * 0.155
+        let xL = xMid - dx, xR = xMid + dx
+        let yBot = s * 0.275, yFork = s * 0.435, yTop = s * 0.715
+        let stroke = max(1.6, s * 0.056)
+        let outerR = s * 0.080
+        let innerR = px <= 16 ? s * 0.024 : s * 0.034
+
+        // 离屏构建完整 Y 蒙版，避免任何接缝
+        let maskRep = makeBitmap(px) { mctx, ms in
+            mctx.setStrokeColor(CGColor(gray: 0, alpha: 1))
+            mctx.setFillColor(CGColor(gray: 0, alpha: 1))
+            mctx.setLineWidth(stroke)
+            mctx.setLineCap(.round)
+            mctx.setLineJoin(.round)
+
+            mctx.move(to: CGPoint(x: xMid, y: yBot))
+            mctx.addLine(to: CGPoint(x: xMid, y: yFork))
+            mctx.move(to: CGPoint(x: xMid, y: yFork))
+            mctx.addCurve(to: CGPoint(x: xL, y: yTop),
+                          control1: CGPoint(x: xMid, y: ms * 0.565),
+                          control2: CGPoint(x: xL, y: ms * 0.575))
+            mctx.move(to: CGPoint(x: xMid, y: yFork))
+            mctx.addCurve(to: CGPoint(x: xR, y: yTop),
+                          control1: CGPoint(x: xMid, y: ms * 0.565),
+                          control2: CGPoint(x: xR, y: ms * 0.575))
+            mctx.strokePath()
+
+            let nodes = [CGPoint(x: xMid, y: yBot), CGPoint(x: xL, y: yTop), CGPoint(x: xR, y: yTop)]
+            for pt in nodes {
+                mctx.fillEllipse(in: CGRect(x: pt.x - outerR, y: pt.y - outerR, width: outerR * 2, height: outerR * 2))
+            }
+            mctx.setBlendMode(.clear)
+            for pt in nodes {
+                mctx.fillEllipse(in: CGRect(x: pt.x - innerR, y: pt.y - innerR, width: innerR * 2, height: innerR * 2))
+            }
+        }
+        guard let mask = maskRep.cgImage else { return }
+
+        // 无缝斜向蓝→青绿渐变着色
+        ctx.saveGState()
+        if px >= 32 {
+            ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.011), blur: s * 0.024, color: CGColor(red: 0, green: 0.33, blue: 0.80, alpha: 0.15))
+        }
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        ctx.clip(to: CGRect(x: 0, y: 0, width: s, height: s), mask: mask)
+        let grad = CGGradient(colorsSpace: cs, colors: [
+            CGColor(red: 0.0, green: 0.42, blue: 0.96, alpha: 1),
+            CGColor(red: 0.05, green: 0.57, blue: 0.98, alpha: 1),
+            CGColor(red: 0.12, green: 0.78, blue: 0.62, alpha: 1),
+        ] as CFArray, locations: [0.0, 0.46, 1.0])!
+        ctx.drawLinearGradient(grad,
+                               start: CGPoint(x: xL, y: yBot),
+                               end: CGPoint(x: xR + outerR, y: yTop),
+                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
+    }
     return rep.representation(using: .png, properties: [:])!
 }
 
@@ -141,9 +182,9 @@ iconutil -c icns "$ICONSET" -o "$DIST/AppIcon.icns"
 rm -rf "$ICONSET"
 
 echo "==> 2. 编译 Release 版本..."
-# CommandLineTools 27.2 未自带 SwiftUIMacros 插件；若本机无完整 Xcode 则自动回退到 MacOSX26.x SDK
-SDK_ARGS=()
-if [ -z "${SDKROOT:-}" ] && [ ! -d "/Applications/Xcode.app" ]; then
+# CommandLineTools 27.2 未自带 SwiftUIMacros 插件；若当前使用 CLT 则自动回退到 MacOSX26.x SDK
+ACTIVE_DEV="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
+if [ -z "${SDKROOT:-}" ] && [[ "$ACTIVE_DEV" == *CommandLineTools* ]]; then
     for cand in /Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk /Library/Developer/CommandLineTools/SDKs/MacOSX15*.sdk; do
         if [ -d "$cand" ]; then
             export SDKROOT="$cand"

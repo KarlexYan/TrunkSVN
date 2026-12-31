@@ -119,7 +119,7 @@ struct TrunkSVNApp: App {
             let incoming = monitor.totalIncoming
             let conflicts = monitor.totalConflicts
             HStack(spacing: 3) {
-                Image(systemName: conflicts > 0 ? "exclamationmark.triangle.fill" : (incoming > 0 ? "arrow.down.circle.fill" : "shippingbox"))
+                Image(systemName: conflicts > 0 ? "exclamationmark.triangle.fill" : (incoming > 0 ? "arrow.down.circle.fill" : "arrow.triangle.branch"))
                 if incoming > 0 {
                     Text("\(incoming)")
                 }

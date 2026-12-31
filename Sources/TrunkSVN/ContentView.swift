@@ -158,9 +158,8 @@ struct ContentView: View {
 
     private var welcomeView: some View {
         VStack(spacing: 16) {
-            Image(systemName: "shippingbox.and.arrow.backward.fill")
-                .font(.system(size: 52))
-                .foregroundStyle(Color.accentColor)
+            TrunkSVNLogo()
+                .frame(width: 96, height: 96)
             Text("TrunkSVN").font(.largeTitle).bold()
             Text(L("轻量原生 macOS SVN 客户端 · 参考 TortoiseSVN 工作流", "Lightweight native macOS SVN client inspired by TortoiseSVN"))
                 .foregroundStyle(.secondary)
@@ -283,4 +282,85 @@ private struct SidebarWCRow: View {
 extension Notification.Name {
     static let svnOpenCheckout = Notification.Name("svnOpenCheckout")
     static let svnAddWorkingCopy = Notification.Name("svnAddWorkingCopy")
+}
+
+/// 与 AppIcon（方案 C2-C）完全一致的矢量徽标，确保欢迎页与 Dock 图标视觉统一
+struct TrunkSVNLogo: View {
+    var body: some View {
+        GeometryReader { geo in
+            let s = min(geo.size.width, geo.size.height)
+            let radius = s * 0.225
+            ZStack {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 1.0, green: 1.0, blue: 1.0),
+                                Color(red: 0.968, green: 0.974, blue: 0.984),
+                                Color(red: 0.928, green: 0.938, blue: 0.955),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .stroke(Color.black.opacity(0.08), lineWidth: 1)
+                    )
+                    .shadow(color: Color.black.opacity(0.18), radius: s * 0.08, y: s * 0.04)
+
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(red: 0.0, green: 0.42, blue: 0.96), location: 0.0),
+                        .init(color: Color(red: 0.05, green: 0.57, blue: 0.98), location: 0.46),
+                        .init(color: Color(red: 0.12, green: 0.78, blue: 0.62), location: 1.0),
+                    ],
+                    startPoint: .bottomLeading,
+                    endPoint: .topTrailing
+                )
+                .mask {
+                    Canvas { context, size in
+                        let w = size.width
+                        let xMid = w * 0.50
+                        let dx = w * 0.188
+                        let xL = xMid - dx, xR = xMid + dx
+                        // SwiftUI 坐标系 Y 向下：对应 CoreGraphics yTop=0.715 -> 0.235, yBot=0.275 -> 0.775
+                        let yTop = w * 0.235
+                        let yFork = w * 0.580
+                        let yBot = w * 0.775
+                        let stroke = w * 0.068
+                        let outerR = w * 0.098
+                        let innerR = w * 0.042
+
+                        var tree = Path()
+                        tree.move(to: CGPoint(x: xMid, y: yBot))
+                        tree.addLine(to: CGPoint(x: xMid, y: yFork))
+                        tree.move(to: CGPoint(x: xMid, y: yFork))
+                        tree.addCurve(to: CGPoint(x: xL, y: yTop),
+                                      control1: CGPoint(x: xMid, y: w * 0.42),
+                                      control2: CGPoint(x: xL, y: w * 0.41))
+                        tree.move(to: CGPoint(x: xMid, y: yFork))
+                        tree.addCurve(to: CGPoint(x: xR, y: yTop),
+                                      control1: CGPoint(x: xMid, y: w * 0.42),
+                                      control2: CGPoint(x: xR, y: w * 0.41))
+                        context.stroke(tree, with: .color(.black),
+                                       style: StrokeStyle(lineWidth: stroke, lineCap: .round, lineJoin: .round))
+
+                        let nodes = [CGPoint(x: xMid, y: yBot), CGPoint(x: xL, y: yTop), CGPoint(x: xR, y: yTop)]
+                        for pt in nodes {
+                            context.fill(Path(ellipseIn: CGRect(x: pt.x - outerR, y: pt.y - outerR, width: outerR * 2, height: outerR * 2)),
+                                         with: .color(.black))
+                        }
+                        context.blendMode = .destinationOut
+                        for pt in nodes {
+                            context.fill(Path(ellipseIn: CGRect(x: pt.x - innerR, y: pt.y - innerR, width: innerR * 2, height: innerR * 2)),
+                                         with: .color(.black))
+                        }
+                    }
+                }
+                .shadow(color: Color(red: 0, green: 0.33, blue: 0.80).opacity(0.15), radius: s * 0.03, y: s * 0.015)
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
 }

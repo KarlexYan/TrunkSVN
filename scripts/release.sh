@@ -33,8 +33,11 @@ open(p, "w", encoding="utf-8").write(s2)
 PY
 
 echo "==> 2. 运行核心层冒烟测试..."
-SDK_ENV=()
-if [ -z "${SDKROOT:-}" ] && [ ! -d "/Applications/Xcode.app" ]; then
+if ! swift --version >/dev/null 2>&1 && [ -d "/Library/Developer/CommandLineTools" ]; then
+    export DEVELOPER_DIR="/Library/Developer/CommandLineTools"
+fi
+ACTIVE_DEV="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
+if [ -z "${SDKROOT:-}" ] && [[ "$ACTIVE_DEV" == *CommandLineTools* ]]; then
     for cand in /Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk /Library/Developer/CommandLineTools/SDKs/MacOSX15*.sdk; do
         if [ -d "$cand" ]; then
             export SDKROOT="$cand"
