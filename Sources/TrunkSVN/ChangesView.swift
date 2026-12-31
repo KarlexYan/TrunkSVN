@@ -67,6 +67,15 @@ struct ChangesView: View {
                         wc.checked = Set(wc.entries.filter { $0.effective.isCommittable }.map(\.path))
                     }
                     Button(L("全部取消勾选", "Uncheck All")) { wc.checked.removeAll() }
+                    let checkedVersioned = wc.visibleEntries.filter {
+                        wc.checked.contains($0.path) && $0.item != .unversioned && $0.item != .ignored
+                    }
+                    if !checkedVersioned.isEmpty {
+                        Divider()
+                        Button(L("还原已勾选的 \(checkedVersioned.count) 项…", "Revert \(checkedVersioned.count) Checked Item(s)…"), role: .destructive) {
+                            confirmAndRevert(checkedVersioned)
+                        }
+                    }
                 } label: {
                     Image(systemName: "checklist")
                 }
@@ -185,31 +194,75 @@ struct ChangesView: View {
         .padding(10)
     }
 
+    /// 解析右键菜单的操作目标：
+    /// 1) ⌘/⇧ 高亮多选了多行 → 操作高亮多选
+    /// 2) 右键单击了已勾选列表中的某一行（且勾选数 > 1）→ 批量操作所有已勾选的可见项（对齐 TortoiseSVN / IDEA 直觉）
+    /// 3) 右键空白处且有勾选项 → 批量操作已勾选的可见项
+    /// 4) 否则只操作右键点击的那一行
+    private func resolvedContextTargets(for paths: Set<String>) -> [StatusEntry] {
+        if paths.count > 1 {
+            return wc.entries.filter { paths.contains($0.path) }
+        }
+        let checkedVisible = wc.visibleEntries.filter { wc.checked.contains($0.path) }
+        if let single = paths.first, wc.checked.contains(single), checkedVisible.count > 1 {
+            return checkedVisible
+        }
+        if paths.isEmpty, !checkedVisible.isEmpty {
+            return checkedVisible
+        }
+        return wc.entries.filter { paths.contains($0.path) }
+    }
+
+    private func previewList(_ items: [StatusEntry], maxCount: Int = 8) -> String {
+        var lines = items.prefix(maxCount).map(\.relativePath)
+        if items.count > maxCount {
+            lines.append(L("…等共 \(items.count) 项", "…and \(items.count - maxCount) more (\(items.count) total)"))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func confirmAndRevert(_ versionedTargets: [StatusEntry]) {
+        guard !versionedTargets.isEmpty else { return }
+        let ps = versionedTargets.map(\.path)
+        let names = previewList(versionedTargets)
+        guard AuthPrompter.confirm(L("还原 \(ps.count) 项？", "Revert \(ps.count) item(s)?"),
+                                   L("本地未提交的修改将被丢弃：\n\(names)", "Local uncommitted changes will be discarded:\n\(names)"),
+                                   ok: L("还原", "Revert"), destructive: true) else { return }
+        let hasDir = versionedTargets.contains(where: \.isDirectory)
+        Task {
+            if await ops.quick({ try await $0.revert(ps, recursive: hasDir) }) { await wc.reload(ops) }
+        }
+    }
+
     @ViewBuilder
     private func contextMenu(for paths: Set<String>) -> some View {
-        let targets = wc.entries.filter { paths.contains($0.path) }
+        let targets = resolvedContextTargets(for: paths)
+        let clickedEntry = paths.count == 1 ? wc.entries.first(where: { $0.path == paths.first }) : nil
         if !targets.isEmpty {
-            let first = targets[0]
-            if targets.count == 1 {
-                if first.isConflicted {
-                    Button(L("解决冲突…", "Resolve Conflict…")) { conflictEntry = first }
-                    Divider()
+            let first = clickedEntry ?? targets[0]
+            if first.isConflicted {
+                Button(targets.count == 1 ? L("解决冲突…", "Resolve Conflict…") : L("解决当前文件冲突…", "Resolve Clicked Conflict…")) {
+                    conflictEntry = first
                 }
-                if first.item != .unversioned && first.item != .ignored {
-                    Button(L("显示日志", "Show Log")) {
-                        openWindow(value: LogTarget(target: first.path, title: first.relativePath, wcPath: wc.path))
-                    }
+                Divider()
+            }
+            if targets.count == 1 && first.item != .unversioned && first.item != .ignored {
+                Button(L("显示日志", "Show Log")) {
+                    openWindow(value: LogTarget(target: first.path, title: first.relativePath, wcPath: wc.path))
                 }
             }
 
-            let hasUnversioned = targets.contains { $0.item == .unversioned || $0.item == .ignored }
-            let hasVersioned = targets.contains { $0.item != .unversioned && $0.item != .ignored }
-            let hasConflicted = targets.contains(where: \.isConflicted)
+            let unversionedTargets = targets.filter { $0.item == .unversioned || $0.item == .ignored }
+            let versionedTargets = targets.filter { $0.item != .unversioned && $0.item != .ignored }
+            let conflictedTargets = targets.filter(\.isConflicted)
             let hasLocked = targets.contains(where: \.lockToken)
 
-            if hasUnversioned {
-                Button(L("添加到 SVN (Add)", "Add to SVN")) {
-                    let ps = targets.filter { $0.item == .unversioned || $0.item == .ignored }.map(\.path)
+            if !unversionedTargets.isEmpty {
+                let addTitle = unversionedTargets.count > 1
+                    ? L("添加到 SVN (\(unversionedTargets.count) 项)", "Add to SVN (\(unversionedTargets.count) items)")
+                    : L("添加到 SVN (Add)", "Add to SVN")
+                Button(addTitle) {
+                    let ps = unversionedTargets.map(\.path)
                     Task {
                         if await ops.quick({ try await $0.add(ps) }) { await wc.reload(ops) }
                     }
@@ -223,43 +276,47 @@ struct ChangesView: View {
                 }
             }
 
-            if hasVersioned {
-                Button(L("还原 (Revert)…", "Revert…")) {
-                    let ps = targets.filter { $0.item != .unversioned }.map(\.path)
-                    let names = targets.prefix(5).map(\.relativePath).joined(separator: "\n")
-                    guard AuthPrompter.confirm(L("还原 \(ps.count) 项？", "Revert \(ps.count) item(s)?"),
-                                               L("本地未提交的修改将被丢弃：\n\(names)", "Local uncommitted changes will be discarded:\n\(names)"),
-                                               ok: L("还原", "Revert"), destructive: true) else { return }
-                    let hasDir = targets.contains(where: \.isDirectory)
-                    Task {
-                        if await ops.quick({ try await $0.revert(ps, recursive: hasDir) }) { await wc.reload(ops) }
-                    }
+            if !versionedTargets.isEmpty {
+                let revertTitle = versionedTargets.count > 1
+                    ? L("还原 (\(versionedTargets.count) 项)…", "Revert (\(versionedTargets.count) items)…")
+                    : L("还原 (Revert)…", "Revert…")
+                Button(revertTitle) {
+                    confirmAndRevert(versionedTargets)
                 }
-                Button(L("更新选中项", "Update Selected")) {
-                    let ps = targets.filter { $0.item != .unversioned }.map(\.path)
+                let updateTitle = versionedTargets.count > 1
+                    ? L("更新选中项 (\(versionedTargets.count) 项)", "Update Selected (\(versionedTargets.count) items)")
+                    : L("更新选中项", "Update Selected")
+                Button(updateTitle) {
+                    let ps = versionedTargets.map(\.path)
                     Task { await WCActions.update(wc, paths: ps, ops: ops) }
                 }
             }
 
-            if hasConflicted {
-                Menu(L("快速解决冲突", "Quick Resolve")) {
-                    Button(L("使用我的版本 (mine-full)", "Use Mine (mine-full)")) { resolveQuick(targets, .mineFull) }
-                    Button(L("使用他人版本 (theirs-full)", "Use Theirs (theirs-full)")) { resolveQuick(targets, .theirsFull) }
-                    Button(L("标记为已解决 (working)", "Mark Resolved (working)")) { resolveQuick(targets, .working) }
+            if !conflictedTargets.isEmpty {
+                let quickTitle = conflictedTargets.count > 1
+                    ? L("快速解决冲突 (\(conflictedTargets.count) 项)", "Quick Resolve (\(conflictedTargets.count) items)")
+                    : L("快速解决冲突", "Quick Resolve")
+                Menu(quickTitle) {
+                    Button(L("使用我的版本 (mine-full)", "Use Mine (mine-full)")) { resolveQuick(conflictedTargets, .mineFull) }
+                    Button(L("使用他人版本 (theirs-full)", "Use Theirs (theirs-full)")) { resolveQuick(conflictedTargets, .theirsFull) }
+                    Button(L("标记为已解决 (working)", "Mark Resolved (working)")) { resolveQuick(conflictedTargets, .working) }
                 }
             }
 
             Divider()
 
-            if hasVersioned {
-                Menu(L("锁管理 (Lock)", "Locks")) {
-                    Button(L("获取锁…", "Get Lock…")) { lockTargets(targets, steal: false) }
-                    Button(L("强制抢锁 (--force)…", "Steal Lock (--force)…")) { lockTargets(targets, steal: true) }
+            if !versionedTargets.isEmpty {
+                let lockTitle = versionedTargets.count > 1
+                    ? L("锁管理 (\(versionedTargets.count) 项)", "Locks (\(versionedTargets.count) items)")
+                    : L("锁管理 (Lock)", "Locks")
+                Menu(lockTitle) {
+                    Button(L("获取锁…", "Get Lock…")) { lockTargets(versionedTargets, steal: false) }
+                    Button(L("强制抢锁 (--force)…", "Steal Lock (--force)…")) { lockTargets(versionedTargets, steal: true) }
                     if hasLocked {
                         Divider()
-                        Button(L("释放锁", "Release Lock")) { unlockTargets(targets, force: false) }
+                        Button(L("释放锁", "Release Lock")) { unlockTargets(versionedTargets, force: false) }
                     }
-                    Button(L("强制解锁 (--force)", "Break Lock (--force)")) { unlockTargets(targets, force: true) }
+                    Button(L("强制解锁 (--force)", "Break Lock (--force)")) { unlockTargets(versionedTargets, force: true) }
                 }
                 if targets.count == 1 {
                     Button(L("重命名 (SVN Move)…", "Rename (SVN Move)…")) {
@@ -275,28 +332,34 @@ struct ChangesView: View {
                 }
             }
 
-            Menu(L("删除", "Delete")) {
-                if hasVersioned {
+            let delMenuTitle = targets.count > 1
+                ? L("删除 (\(targets.count) 项)", "Delete (\(targets.count) items)")
+                : L("删除", "Delete")
+            Menu(delMenuTitle) {
+                if !versionedTargets.isEmpty {
                     Button(L("从 SVN 和本地删除", "Delete from SVN and Disk")) {
-                        let ps = targets.filter { $0.item != .unversioned }.map(\.path)
+                        let ps = versionedTargets.map(\.path)
+                        let names = previewList(versionedTargets)
                         guard AuthPrompter.confirm(L("删除 \(ps.count) 项？", "Delete \(ps.count) item(s)?"),
-                                                   L("将从 SVN 标记删除并移除本地文件。", "Items will be scheduled for deletion and removed from disk."),
+                                                   L("将从 SVN 标记删除并移除本地文件：\n\(names)", "Items will be scheduled for deletion and removed from disk:\n\(names)"),
                                                    ok: L("删除", "Delete"), destructive: true) else { return }
                         Task {
                             if await ops.quick({ try await $0.delete(ps, keepLocal: false) }) { await wc.reload(ops) }
                         }
                     }
                     Button(L("仅从 SVN 删除（保留本地文件）", "Delete from SVN Only (Keep Local)")) {
-                        let ps = targets.filter { $0.item != .unversioned }.map(\.path)
+                        let ps = versionedTargets.map(\.path)
                         Task {
                             if await ops.quick({ try await $0.delete(ps, keepLocal: true) }) { await wc.reload(ops) }
                         }
                     }
                 }
-                if hasUnversioned {
+                if !unversionedTargets.isEmpty {
                     Button(L("将未版本化文件移到废纸篓", "Move Unversioned to Trash")) {
-                        let urls = targets.filter { $0.item == .unversioned || $0.item == .ignored }.map { URL(fileURLWithPath: $0.path) }
+                        let urls = unversionedTargets.map { URL(fileURLWithPath: $0.path) }
+                        let names = previewList(unversionedTargets)
                         guard AuthPrompter.confirm(L("将 \(urls.count) 个未版本化文件移到废纸篓？", "Move \(urls.count) unversioned item(s) to Trash?"),
+                                                   names,
                                                    ok: L("移到废纸篓", "Move to Trash"), destructive: true) else { return }
                         for u in urls { try? FileManager.default.trashItem(at: u, resultingItemURL: nil) }
                         Task { await wc.reload(ops) }
@@ -306,7 +369,7 @@ struct ChangesView: View {
 
             if targets.count == 1 {
                 Divider()
-                Button(L("打开文件", "Open File")) { Shell.open(first.path) }
+                Button(L("打开文件", "Open File")) { Shell.open(first.path, withApplication: model.preferredEditorPath) }
                 Button(L("在 Finder 中显示", "Reveal in Finder")) { Shell.revealInFinder(first.path) }
                 Button(L("复制相对路径", "Copy Relative Path")) { Shell.copy(first.relativePath) }
                 Button(L("复制完整路径", "Copy Full Path")) { Shell.copy(first.path) }
