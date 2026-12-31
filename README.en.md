@@ -8,17 +8,25 @@ A free, lightweight, native macOS Subversion (SVN) client built with SwiftUI —
 
 ## Features
 
-- **Native, Lightweight & Liquid Glass**: Pure SwiftUI (~7 MB `.app`), instant launch and low memory footprint, featuring native macOS 26/27 Liquid Glass UI and live Light / Dark / System appearance switching.
-- **Finder Context Menu & Status Badges**: Embedded sandboxed `Finder Sync Extension` rendering 7 crisp Retina vector overlay badges (Normal, Modified, Added, Deleted, Conflicted, Locked, Unversioned) with automatic parent-folder propagation, plus top-level **SVN Update / SVN Commit…**, a full `TrunkSVN ▸` submenu, and a Finder toolbar button.
-- **Complete Working Copy Workflow**: Multi-repo sidebar (drag & drop folders), selective commit (auto-add unversioned & auto-delete missing), commit message history reuse, live output progress sheet, and visual conflict resolution.
+- **Native, Lightweight & Liquid Glass**: Pure SwiftUI (~8 MB `.app`), instant launch and low memory footprint, featuring native macOS 26/27 Liquid Glass UI and live Light / Dark / System appearance switching.
+- **Finder Context Menu & Status Badges**: Embedded sandboxed `Finder Sync Extension` rendering 7 crisp Retina vector overlay badges (Normal, Modified, Added, Deleted, Conflicted, Locked, Unversioned) with automatic parent-folder propagation, adaptive Light/Dark 2x Retina menu icons, top-level **SVN Update / SVN Commit…**, a context-aware `TrunkSVN ▸` submenu, and a Finder toolbar button.
+- **Complete Working Copy Workflow**:
+  - Multi-repo sidebar (drag & drop folders) with zero-latency real-time sync of local change, conflict, and incoming update counts;
+  - Selective commit (auto-add unversioned & auto-delete missing), batch right-click actions across all checked items (Revert / Delete / Update / Ignore with live item counts), commit message history reuse, and live output progress sheet;
+  - **Native `ignore-on-commit` Changelist**: Right-click any versioned local config file (e.g. `auth.key`, `application.properties`) to move it into a collapsible *Ignore on Commit* section — never auto-checked on commit, excluded from sidebar/Finder warning badges, and backed by native `svn changelist` for full interoperability with other SVN clients, IDEs, and the CLI.
+- **Built-in Conflict Merge Editor & External Editor Integration**:
+  - Built-in monospace code conflict editor with `<<<<<<< / ======= / >>>>>>>` block highlighting, jump-to-next-conflict navigation, undo/redo, lossless UTF-8 / GB18030 encoding preservation, remaining-marker warnings, and a visual per-hunk merge view;
+  - Supports direct editing for tree conflicts and one-click external editor launch (auto-detects IntelliJ IDEA, VS Code, Cursor, Xcode, etc., with a configurable default editor and automatic status refresh on return).
 - **Built for Real-World SVN Teams**:
   - **One-Click Incremental Patch Package Export**: Select specific revisions or a revision range (`rStart → rEnd`) to export only added/modified files preserving the original directory hierarchy, complete with `CHANGELOG.txt` (including deleted files to clean up) and an optional `.zip` archive.
-  - **Full-Featured Repo Browser**: Browse remote repositories without checking out, navigate breadcrumbs, inspect specific revisions, preview files, create folders, copy (branch/tag), move/rename, delete, export, and bookmark URLs.
+  - **Full-Featured Repo Browser**: Browse remote repositories without checking out, navigate breadcrumbs, inspect specific revisions, preview files, create folders, copy (branch/tag), move/rename, delete, export, and bookmark URLs — with automatic decoding of UTF-8 / non-ASCII URLs in the address bar, breadcrumbs, and history.
   - **Cross-Branch / Cross-Revision Compare**: Summarize all differences between any two branches, tags, or revisions (`svn diff --summarize`), inspect side-by-side diffs, and export the diff directly as an incremental patch package.
-  - **Multi-Repo Monitor & Menu Bar Helper**: Monitor all local working copies from the macOS menu bar, see local modifications, conflicts, and incoming remote updates at a glance, and receive macOS notifications on new remote commits.
+  - **Multi-Repo Monitor & Menu Bar Helper**: Monitor all local working copies from the macOS menu bar, see local modifications, conflicts, and incoming remote updates at a glance, receive macOS notifications on new remote commits, and toggle the menu bar icon on/off anytime in Settings.
   - **Essential SVN Operations**: Cleanup (vacuum pristines, remove unversioned/ignored), Relocate (server IP/domain/scheme changes), Lock / Steal Lock (`--force`) / Break Lock, Branch/Tag, Switch, Merge (with eligible revision picker & Dry-Run preview), and `svn:ignore` / `svn:externals` property editing.
+- **Enterprise Compatibility & Secure Credential Management**:
+  - **Legacy HTTPS / TLS 1.0–1.1 Support**: Built-in OpenSSL 3 compatibility config (enabled by default; modern servers still negotiate TLS 1.3 first) to connect smoothly to older corporate VisualSVN / HTTPS servers, plus one-click untrusted/self-signed certificate trust;
+  - **macOS Keychain & One-Click Local Code Signing**: Credentials are stored in macOS Login Keychain by default with in-memory session caching (plus a zero-disk *Session Only* mode). For open-source builds without an Apple Developer ID, built-in **One-Click Local Code Signing** creates a 10-year local certificate in your Login Keychain and signs the app without Xcode or CLI commands — eliminating repeated Keychain prompts across upgrades.
 - **Trilingual UI**: Instant in-app switching between **简体中文**, **繁體中文**, and **English** (or follow macOS system language).
-- **macOS Keychain Integration**: Credentials are stored securely in macOS Keychain per repository host, passed via `--password-from-stdin`.
 
 ## Requirements
 
@@ -26,7 +34,21 @@ A free, lightweight, native macOS Subversion (SVN) client built with SwiftUI —
 - Subversion CLI (`brew install subversion`)
 - To build from source: Xcode or macOS Command Line Tools (`xcode-select --install`)
 
-## Build & Install
+## Download & Install
+
+### Option 1: Prebuilt Binary (Recommended, Apple Silicon)
+
+1. Download the latest `TrunkSVN-v*-macOS-arm64.zip` from [GitHub Releases](https://github.com/KarlexYan/TrunkSVN/releases/latest).
+2. Unzip and move `TrunkSVN.app` into `/Applications`.
+3. Because open-source builds are not notarized with a paid Apple Developer account, clear the quarantine attribute before the first launch:
+
+```bash
+xattr -cr /Applications/TrunkSVN.app
+```
+
+> **Tip**: After launching, open **Settings → Credentials** and click **Set Up Local Signing…** once so macOS Login Keychain keeps trusting TrunkSVN across future updates without repeated password prompts.
+
+### Option 2: Build from Source (Apple Silicon & Intel Mac)
 
 ```bash
 # Run core SVNKit smoke tests against a temporary local repository
@@ -45,8 +67,12 @@ cp -R dist/TrunkSVN.app /Applications/
 - [x] Finder Sync Extension (icon overlay badges & Finder right-click SVN menu)
 - [x] Light / Dark / Follow System appearance switcher
 - [x] macOS 26/27 Liquid Glass UI redesign
-- [ ] External Diff / Merge tool integration (VS Code, Beyond Compare, Kaleidoscope, FileMerge)
+- [x] Built-in text conflict merge editor (per-hunk merge & original encoding preservation) and external editor integration
+- [x] Native `ignore-on-commit` changelist support
+- [x] One-click local code signing (persistent Keychain trust without a paid Developer ID)
+- [ ] External third-party Diff / Merge tool integration (Beyond Compare, Kaleidoscope, FileMerge)
 - [ ] Patch file (`.patch` / `.diff`) export & apply
+- [ ] Homebrew Cask formula
 
 ## License
 
