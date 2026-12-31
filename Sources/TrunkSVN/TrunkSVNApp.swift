@@ -105,6 +105,12 @@ struct TrunkSVNApp: App {
                     NotificationCenter.default.post(name: .svnAddWorkingCopy, object: nil)
                 }
                 .keyboardShortcut("o", modifiers: .command)
+
+                Button(L("仓库浏览器", "Repo Browser")) {
+                    WindowRouter.shared.showMainWindow()
+                    NotificationCenter.default.post(name: .svnOpenRepoBrowser, object: nil)
+                }
+                .keyboardShortcut("b", modifiers: .command)
             }
         }
 
