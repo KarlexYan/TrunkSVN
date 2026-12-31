@@ -61,6 +61,8 @@ struct SettingsView: View {
                 LabeledContent(L("当前版本", "Version"), value: svnVersion.isEmpty ? L("检测中…", "Checking…") : svnVersion)
                 Toggle(L("信任自签名 / 异常 HTTPS 服务器证书", "Trust self-signed / untrusted HTTPS certificates"),
                        isOn: Bindable(model).trustServerCert)
+                Toggle(L("兼容旧版 HTTPS/TLS 1.0–1.1 服务器（企业旧版 VisualSVN）", "Allow legacy TLS 1.0/1.1 servers (older corporate VisualSVN)"),
+                       isOn: Bindable(model).allowLegacyTLS)
             }
 
             Section(L("日志与监控", "Log & Monitor")) {

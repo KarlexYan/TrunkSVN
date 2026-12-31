@@ -59,7 +59,7 @@ final class WorkspaceMonitor {
         defer { checking = false }
 
         // 后台监控使用静默客户端，不主动打断用户弹登录框
-        let cfg = SVNConfig(svnPath: AppModel.shared.svnPath, trustServerCert: AppModel.shared.trustServerCert)
+        let cfg = SVNConfig(svnPath: AppModel.shared.svnPath, trustServerCert: AppModel.shared.trustServerCert, allowLegacyTLS: AppModel.shared.allowLegacyTLS)
         let silentClient = SVNClient(config: cfg, auth: .keychainOnly)
 
         for ref in copies {

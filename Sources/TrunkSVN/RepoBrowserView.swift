@@ -51,13 +51,13 @@ struct RepoBrowserView: View {
         .onAppear {
             let start = initialURL ?? model.repoURLs.first ?? model.recentURLs.first ?? ""
             if !start.isEmpty && currentURL.isEmpty {
-                urlInput = start
+                urlInput = start.removingPercentEncoding ?? start
                 Task { await navigate(to: start, recordHistory: false) }
             }
         }
         .onChange(of: initialURL) { _, u in
             if let u, !u.isEmpty, u != currentURL {
-                urlInput = u
+                urlInput = u.removingPercentEncoding ?? u
                 Task { await navigate(to: u, recordHistory: true) }
             }
         }
@@ -97,7 +97,7 @@ struct RepoBrowserView: View {
                     Menu {
                         ForEach(model.recentURLs.prefix(15), id: \.self) { u in
                             Button(u.removingPercentEncoding ?? u) {
-                                urlInput = u
+                                urlInput = u.removingPercentEncoding ?? u
                                 Task { await navigate(to: u, recordHistory: true) }
                             }
                         }
@@ -180,7 +180,7 @@ struct RepoBrowserView: View {
     private var breadcrumbs: [(label: String, url: String)] {
         guard !currentURL.isEmpty else { return [] }
         let base = !rootURL.isEmpty && currentURL.hasPrefix(rootURL) ? rootURL : currentURL
-        var items: [(String, String)] = [(base, base)]
+        var items: [(String, String)] = [(base.removingPercentEncoding ?? base, base)]
         if currentURL.count > base.count {
             let rest = String(currentURL.dropFirst(base.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             var acc = base
@@ -322,7 +322,7 @@ struct RepoBrowserView: View {
             history.append(currentURL)
         }
         currentURL = trimmed
-        urlInput = trimmed
+        urlInput = trimmed.removingPercentEncoding ?? trimmed
         await reload()
     }
 
@@ -334,6 +334,10 @@ struct RepoBrowserView: View {
         do {
             let info = try await c.info(currentURL, revision: parsedRevision, authURL: currentURL)
             rootURL = info.rootURL
+            if !info.url.isEmpty {
+                currentURL = info.url
+                urlInput = info.url.removingPercentEncoding ?? info.url
+            }
             entries = try await c.list(currentURL, revision: parsedRevision, authURL: currentURL)
             model.noteURL(currentURL)
             error = nil

@@ -88,6 +88,7 @@ final class AppModel {
     }
     var svnPath: String { didSet { defaults.set(svnPath, forKey: "svnPath") } }
     var trustServerCert: Bool { didSet { defaults.set(trustServerCert, forKey: "trustServerCert") } }
+    var allowLegacyTLS: Bool { didSet { defaults.set(allowLegacyTLS, forKey: "allowLegacyTLS") } }
     var logPageSize: Int { didSet { defaults.set(logPageSize, forKey: "logPageSize") } }
     var savePasswords: Bool { didSet { defaults.set(savePasswords, forKey: "savePasswords") } }
     var showUnversioned: Bool { didSet { defaults.set(showUnversioned, forKey: "showUnversioned") } }
@@ -113,6 +114,7 @@ final class AppModel {
         theme = defaults.string(forKey: "appTheme").flatMap(AppTheme.init(rawValue:)) ?? .system
         svnPath = defaults.string(forKey: "svnPath") ?? SVNConfig.locateSVN() ?? "/opt/homebrew/bin/svn"
         trustServerCert = defaults.bool(forKey: "trustServerCert")
+        allowLegacyTLS = defaults.object(forKey: "allowLegacyTLS") as? Bool ?? true
         logPageSize = defaults.object(forKey: "logPageSize") as? Int ?? 100
         savePasswords = defaults.object(forKey: "savePasswords") as? Bool ?? true
         showUnversioned = defaults.object(forKey: "showUnversioned") as? Bool ?? true
@@ -133,7 +135,7 @@ final class AppModel {
     var client: SVNClient {
         let save = savePasswords
         return SVNClient(
-            config: SVNConfig(svnPath: svnPath, trustServerCert: trustServerCert),
+            config: SVNConfig(svnPath: svnPath, trustServerCert: trustServerCert, allowLegacyTLS: allowLegacyTLS),
             auth: AuthHooks(
                 stored: { CredentialStore.load(key: $0) },
                 prompt: { key, message, lastUser in

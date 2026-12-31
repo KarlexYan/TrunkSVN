@@ -119,7 +119,7 @@ final class FinderBridge {
             }
         }()
 
-        let cfg = SVNConfig(svnPath: model.svnPath, trustServerCert: model.trustServerCert)
+        let cfg = SVNConfig(svnPath: model.svnPath, trustServerCert: model.trustServerCert, allowLegacyTLS: model.allowLegacyTLS)
         let client = SVNClient(config: cfg, auth: .keychainOnly)
 
         var roots: [String] = []

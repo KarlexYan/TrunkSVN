@@ -27,9 +27,13 @@ public struct AuthHooks: Sendable {
 public struct SVNConfig: Sendable {
     public var svnPath: String
     public var trustServerCert: Bool
-    public init(svnPath: String, trustServerCert: Bool = false) {
+    /// 允许 OpenSSL 3 连接仅支持 TLS 1.0/1.1 或旧密码套件的企业内网 SVN 服务器
+    public var allowLegacyTLS: Bool
+
+    public init(svnPath: String, trustServerCert: Bool = false, allowLegacyTLS: Bool = true) {
         self.svnPath = svnPath
         self.trustServerCert = trustServerCert
+        self.allowLegacyTLS = allowLegacyTLS
     }
 
     /// 自动查找 svn 可执行文件
@@ -51,7 +55,7 @@ public final class SVNClient: Sendable {
 
     // MARK: - 底层执行
 
-    static let environment: [String: String] = {
+    static let baseEnvironment: [String: String] = {
         var env = ProcessInfo.processInfo.environment
         // 固定英文消息、UTF-8 文件名，便于解析
         env["LANG"] = "en_US.UTF-8"
@@ -60,6 +64,52 @@ public final class SVNClient: Sendable {
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
         return env
     }()
+
+    /// 确保 OpenSSL 3 兼容配置存在（降低最低协议至 TLSv1，现代服务器仍优先协商 TLS 1.3）
+    private static let legacyOpenSSLConfigLock = NSLock()
+    private static let legacyOpenSSLConfigContent = """
+    openssl_conf = openssl_init
+
+    [openssl_init]
+    ssl_conf = ssl_sect
+
+    [ssl_sect]
+    system_default = system_default_sect
+
+    [system_default_sect]
+    MinProtocol = TLSv1
+    CipherString = DEFAULT:@SECLEVEL=0
+    Options = UnsafeLegacyRenegotiation,UnsafeLegacyServerConnect
+    """
+
+    private static func ensureLegacyOpenSSLConfigPath() -> String? {
+        legacyOpenSSLConfigLock.lock()
+        defer { legacyOpenSSLConfigLock.unlock() }
+        let fm = FileManager.default
+        let dir: URL
+        if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            dir = caches.appendingPathComponent("io.github.trunksvn", isDirectory: true)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        } else {
+            dir = fm.temporaryDirectory
+        }
+        let file = dir.appendingPathComponent("openssl-legacy.cnf")
+        if fm.fileExists(atPath: file.path) { return file.path }
+        do {
+            try legacyOpenSSLConfigContent.write(to: file, atomically: true, encoding: .utf8)
+            return file.path
+        } catch {
+            return nil
+        }
+    }
+
+    private func buildEnvironment() -> [String: String] {
+        var env = Self.baseEnvironment
+        if config.allowLegacyTLS, let conf = Self.ensureLegacyOpenSSLConfigPath() {
+            env["OPENSSL_CONF"] = conf
+        }
+        return env
+    }
 
     /// 本地路径里含 @ 时需在末尾追加 @，否则会被当成 peg revision
     public static func pegSafe(_ path: String) -> String {
@@ -92,7 +142,7 @@ public final class SVNClient: Sendable {
             }
             let result = try await ProcessRunner.run(
                 executable: config.svnPath, arguments: full,
-                environment: Self.environment, currentDirectory: cwd,
+                environment: buildEnvironment(), currentDirectory: cwd,
                 stdin: stdin, handle: handle, onLine: onLine)
 
             if result.exitCode == 0 {
