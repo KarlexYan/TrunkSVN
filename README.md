@@ -6,6 +6,14 @@
 
 一款免费、轻量、原生的 macOS Subversion（SVN）图形化客户端，使用 SwiftUI 编写，原生适配 macOS 26/27 Liquid Glass（液态玻璃）设计语言，内置 Finder 右键菜单与文件状态角标扩展。
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/changes-diff.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/changes-diff-light.png">
+    <img alt="TrunkSVN 工作副本变更与左右差异对比" src="docs/screenshots/changes-diff.png" width="100%">
+  </picture>
+</p>
+
 ## 核心特性
 
 - **原生轻量 & Liquid Glass**：纯 SwiftUI 打造（约 8 MB `.app`），秒开低内存；原生支持 macOS 26/27 液态玻璃界面与「浅色 / 深色 / 跟随系统」实时外观切换。
@@ -27,6 +35,20 @@
   - **旧版 HTTPS / TLS 1.0–1.1 兼容**：内置 OpenSSL 3 兼容配置（默认开启，现代服务器仍优先协商 TLS 1.3），开箱直连企业旧版 VisualSVN 等 HTTPS 仓库，支持一键信任自签名/异常证书；
   - **macOS 钥匙串 + 一键本机代码签名**：凭据默认由 macOS 登录钥匙串安全托管（带进程内内存缓存，另提供「仅本次运行记住、退出即清空」零落盘模式）；针对免 Apple Developer ID 的开源分发版，内置 **「一键配置本机代码签名」**（无需 Xcode 或命令行，自动生成 10 年期本机专属证书并重签应用，升级新版一键沿用），彻底解决系统钥匙串反复弹窗问题。
 - **三语实时切换**：内置 **简体中文 / 繁體中文 / English**，支持跟随系统或在设置页即时切换，无需重启。
+
+## 界面预览
+
+| 深色模式（Liquid Glass） | 浅色模式（Liquid Glass） |
+| :---: | :---: |
+| ![深色模式：工作副本变更、左右 Diff 与 ignore-on-commit](docs/screenshots/changes-diff.png) | ![浅色模式：工作副本变更、左右 Diff 与 ignore-on-commit](docs/screenshots/changes-diff-light.png) |
+
+| 内置冲突合并编辑器（3-Way 高亮 + 逐块合并） | 提交历史日志与增量变更包导出 |
+| :---: | :---: |
+| ![内置冲突合并编辑器](docs/screenshots/conflict-editor.png) | ![提交历史日志与增量变更包导出](docs/screenshots/log-history.png) |
+
+**远程仓库浏览器（Repo Browser，自动解码中文 URL）**
+
+![远程仓库浏览器](docs/screenshots/repo-browser.png)
 
 ## 运行环境
 

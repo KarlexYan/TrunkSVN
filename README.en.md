@@ -6,6 +6,14 @@
 
 A free, lightweight, native macOS Subversion (SVN) client built with SwiftUI — designed for modern macOS with native macOS 26/27 Liquid Glass styling and an embedded Finder Sync Extension.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/changes-diff.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/changes-diff-light.png">
+    <img alt="TrunkSVN Working Copy & Side-by-Side Diff" src="docs/screenshots/changes-diff.png" width="100%">
+  </picture>
+</p>
+
 ## Features
 
 - **Native, Lightweight & Liquid Glass**: Pure SwiftUI (~8 MB `.app`), instant launch and low memory footprint, featuring native macOS 26/27 Liquid Glass UI and live Light / Dark / System appearance switching.
@@ -27,6 +35,20 @@ A free, lightweight, native macOS Subversion (SVN) client built with SwiftUI —
   - **Legacy HTTPS / TLS 1.0–1.1 Support**: Built-in OpenSSL 3 compatibility config (enabled by default; modern servers still negotiate TLS 1.3 first) to connect smoothly to older corporate VisualSVN / HTTPS servers, plus one-click untrusted/self-signed certificate trust;
   - **macOS Keychain & One-Click Local Code Signing**: Credentials are stored in macOS Login Keychain by default with in-memory session caching (plus a zero-disk *Session Only* mode). For open-source builds without an Apple Developer ID, built-in **One-Click Local Code Signing** creates a 10-year local certificate in your Login Keychain and signs the app without Xcode or CLI commands — eliminating repeated Keychain prompts across upgrades.
 - **Trilingual UI**: Instant in-app switching between **简体中文**, **繁體中文**, and **English** (or follow macOS system language).
+
+## Screenshots
+
+| Dark Mode (Liquid Glass) | Light Mode (Liquid Glass) |
+| :---: | :---: |
+| ![Dark Mode: Changes, Side-by-Side Diff & ignore-on-commit](docs/screenshots/changes-diff.png) | ![Light Mode: Changes, Side-by-Side Diff & ignore-on-commit](docs/screenshots/changes-diff-light.png) |
+
+| Built-in Conflict Editor (3-Way Highlighting & Per-Hunk Merge) | Commit Log & Incremental Patch Package Export |
+| :---: | :---: |
+| ![Built-in Conflict Merge Editor](docs/screenshots/conflict-editor.png) | ![Commit Log & Incremental Patch Export](docs/screenshots/log-history.png) |
+
+**Repo Browser (UTF-8 / Non-ASCII URL Decoding)**
+
+![Repo Browser](docs/screenshots/repo-browser.png)
 
 ## Requirements
 
