@@ -8,6 +8,7 @@ struct SettingsView: View {
 
     @State private var svnVersion: String = ""
     @State private var keys: [String] = []
+    @State private var legacyKeychainCount: Int = 0
     @State private var finderExtStatus: (installed: Bool, enabled: Bool) = (false, false)
 
     var body: some View {
@@ -16,13 +17,13 @@ struct SettingsView: View {
                 .tabItem { Label(L("通用", "General"), systemImage: "gearshape") }
 
             credentialsTab
-                .tabItem { Label(L("账号与钥匙串", "Credentials"), systemImage: "key.fill") }
+                .tabItem { Label(L("账号与凭据", "Credentials"), systemImage: "key.fill") }
         }
         .padding(16)
-        .frame(width: 560, height: 530)
+        .frame(width: 560, height: 550)
         .task {
             await checkVersion()
-            keys = CredentialStore.allKeys()
+            refreshCredentials()
             finderExtStatus = FinderBridge.extensionStatus()
         }
     }
@@ -131,8 +132,49 @@ struct SettingsView: View {
 
     private var credentialsTab: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle(L("登录 SVN 仓库时默认记住账号密码到 macOS 钥匙串", "Save SVN credentials to macOS Keychain by default"),
+            Toggle(L("登录 SVN 仓库时默认记住账号密码", "Remember SVN credentials by default"),
                    isOn: Bindable(model).savePasswords)
+
+            HStack {
+                Text(L("凭据存储方式", "Credential Storage"))
+                Spacer()
+                Picker("", selection: Bindable(model).credentialStorageMode) {
+                    ForEach(CredentialStorageMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 240)
+                .onChange(of: model.credentialStorageMode) { _, _ in
+                    refreshCredentials()
+                }
+            }
+
+            Text(model.credentialStorageMode == .localEncrypted
+                 ? L("采用 AES-256-GCM 加密保存在仅当前用户可读（0600）的本地凭据库中，版本升级与后台更新检查不会反复弹出 macOS 钥匙串密码框。",
+                     "Encrypted with AES-256-GCM in an owner-only (0600) local vault. Upgrades and background checks never trigger macOS Keychain prompts.")
+                 : L("保存在 macOS 登录钥匙串中。注意：未经过 Apple 开发者证书签名的版本每次升级后，系统钥匙串都会重新请求输入开机密码授权。",
+                     "Stored in macOS Login Keychain. Note: ad-hoc signed builds will prompt for your macOS Keychain password again after every upgrade."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if model.credentialStorageMode == .localEncrypted && legacyKeychainCount > 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle").foregroundStyle(.blue)
+                    Text(L("检测到旧版 macOS 钥匙串中仍有 \(legacyKeychainCount) 条历史记录（已不再读取，不会再弹窗）",
+                           "\(legacyKeychainCount) legacy macOS Keychain item(s) found (no longer read, won't prompt)"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L("清理旧记录", "Clean Up")) {
+                        CredentialStore.clearLegacyKeychainItems()
+                        refreshCredentials()
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+            }
 
             Text(L("已保存的仓库凭据（按协议 + 主机区分）：", "Saved repository credentials (keyed by scheme + host):"))
                 .font(.caption).foregroundStyle(.secondary)
@@ -151,7 +193,7 @@ struct SettingsView: View {
                         Image(systemName: "key.fill").foregroundStyle(.orange)
                         VStack(alignment: .leading) {
                             Text(key).font(.callout)
-                            if let user = CredentialStore.load(key: key)?.username {
+                            if let user = CredentialStore.username(for: key) {
                                 Text(L("用户名：\(user)", "Username: \(user)")).font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -159,7 +201,7 @@ struct SettingsView: View {
                         Button(L("修改", "Edit")) { editCredential(key: key) }.controlSize(.small)
                         Button(L("删除", "Delete"), role: .destructive) {
                             CredentialStore.delete(key: key)
-                            keys = CredentialStore.allKeys()
+                            refreshCredentials()
                         }
                         .controlSize(.small)
                     }
@@ -170,9 +212,16 @@ struct SettingsView: View {
             HStack {
                 Button(L("手动添加仓库账号…", "Add Credential…")) { addCredential() }
                 Spacer()
-                Button(L("刷新列表", "Refresh")) { keys = CredentialStore.allKeys() }
+                Button(L("刷新列表", "Refresh")) { refreshCredentials() }
             }
         }
+    }
+
+    private func refreshCredentials() {
+        keys = CredentialStore.allKeys()
+        legacyKeychainCount = model.credentialStorageMode == .localEncrypted
+            ? CredentialStore.legacyKeychainKeys().count
+            : 0
     }
 
     private func checkVersion() async {
@@ -194,11 +243,11 @@ struct SettingsView: View {
         if let (cred, save) = AuthPrompter.prompt(
             key: key,
             message: L("输入该主机的 SVN 账号和密码", "Enter SVN username and password for this host"),
-            lastUser: CredentialStore.load(key: key)?.username,
+            lastUser: CredentialStore.username(for: key),
             defaultSave: true
         ), save {
             CredentialStore.save(cred, key: key)
-            keys = CredentialStore.allKeys()
+            refreshCredentials()
         }
     }
 }

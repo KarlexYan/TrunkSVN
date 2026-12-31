@@ -91,6 +91,11 @@ final class AppModel {
     var allowLegacyTLS: Bool { didSet { defaults.set(allowLegacyTLS, forKey: "allowLegacyTLS") } }
     var logPageSize: Int { didSet { defaults.set(logPageSize, forKey: "logPageSize") } }
     var savePasswords: Bool { didSet { defaults.set(savePasswords, forKey: "savePasswords") } }
+    var credentialStorageMode: CredentialStorageMode {
+        didSet {
+            CredentialStore.storageMode = credentialStorageMode
+        }
+    }
     var showUnversioned: Bool { didSet { defaults.set(showUnversioned, forKey: "showUnversioned") } }
     /// 后台静默检查远程更新间隔（分钟），0 表示关闭
     var monitorIntervalMinutes: Int { didSet { defaults.set(monitorIntervalMinutes, forKey: "monitorIntervalMinutes") } }
@@ -117,6 +122,7 @@ final class AppModel {
         allowLegacyTLS = defaults.object(forKey: "allowLegacyTLS") as? Bool ?? true
         logPageSize = defaults.object(forKey: "logPageSize") as? Int ?? 100
         savePasswords = defaults.object(forKey: "savePasswords") as? Bool ?? true
+        credentialStorageMode = CredentialStore.storageMode
         showUnversioned = defaults.object(forKey: "showUnversioned") as? Bool ?? true
         monitorIntervalMinutes = defaults.object(forKey: "monitorIntervalMinutes") as? Int ?? 10
         notifyOnRemoteChanges = defaults.object(forKey: "notifyOnRemoteChanges") as? Bool ?? true
@@ -201,10 +207,13 @@ enum AuthPrompter {
 
         let user = NSTextField(frame: NSRect(x: 0, y: 58, width: 280, height: 24))
         user.placeholderString = L("用户名", "Username")
-        user.stringValue = lastUser ?? CredentialStore.load(key: key)?.username ?? NSUserName()
+        user.stringValue = lastUser ?? CredentialStore.username(for: key) ?? NSUserName()
         let pass = NSSecureTextField(frame: NSRect(x: 0, y: 28, width: 280, height: 24))
         pass.placeholderString = L("密码", "Password")
-        let save = NSButton(checkboxWithTitle: L("保存到钥匙串", "Save to Keychain"), target: nil, action: nil)
+        let saveTitle = CredentialStore.storageMode == .localEncrypted
+            ? L("记住密码（本地加密保存）", "Remember password (encrypted locally)")
+            : L("保存到钥匙串", "Save to Keychain")
+        let save = NSButton(checkboxWithTitle: saveTitle, target: nil, action: nil)
         save.frame = NSRect(x: 0, y: 0, width: 280, height: 20)
         save.state = defaultSave ? .on : .off
         let box = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 84))

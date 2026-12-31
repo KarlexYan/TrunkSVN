@@ -167,7 +167,33 @@ struct Smoke {
         check(StatusKind.modified.label == "Modified" && Depth.infinity.label == "Fully recursive", "English normal")
         L10n.language = savedLang
 
-        print("11. 错误处理")
+        print("11. 本地加密凭据库（AES-256-GCM + 0600）")
+        let savedVaultOverride = CredentialStore.vaultDirectoryOverride
+        let savedMode = CredentialStore.storageMode
+        defer {
+            CredentialStore.vaultDirectoryOverride = savedVaultOverride
+            CredentialStore.storageMode = savedMode
+        }
+        let vaultDir = URL(fileURLWithPath: base + "/vault-test", isDirectory: true)
+        CredentialStore.vaultDirectoryOverride = vaultDir
+        CredentialStore.storageMode = .localEncrypted
+        let testHost = "https://svn.example.test:8443"
+        let secretPass = "s3cr3t-pass-xyz"
+        check(CredentialStore.save(Credential(username: "alice", password: secretPass), key: testHost), "写入加密凭据库")
+        let vaultFile = CredentialStore.localVaultFileURL()
+        let rawCipher = try Data(contentsOf: vaultFile)
+        check(rawCipher.range(of: Data(secretPass.utf8)) == nil, "密文文件不包含明文密码")
+        let attrs = try fm.attributesOfItem(atPath: vaultFile.path)
+        let perm = (attrs[.posixPermissions] as? Int) ?? 0
+        check((perm & 0o777) == 0o600, "凭据文件权限严格为 0600（实际 \(String(perm & 0o777, radix: 8))）")
+        CredentialStore.clearMemoryCache()
+        let reloaded = CredentialStore.load(key: testHost)
+        check(reloaded?.username == "alice" && reloaded?.password == secretPass, "清缓存后从磁盘解密还原一致")
+        check(CredentialStore.allKeys() == [testHost] && CredentialStore.username(for: testHost) == "alice", "主机列表与用户名读取正常")
+        CredentialStore.delete(key: testHost)
+        check(CredentialStore.load(key: testHost) == nil && CredentialStore.allKeys().isEmpty, "删除凭据后已清空")
+
+        print("12. 错误处理")
         do {
             _ = try await c.info(base + "/not-a-wc")
             check(false, "非工作副本应报错")
