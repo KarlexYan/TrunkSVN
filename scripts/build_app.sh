@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="TrunkSVN"
 BUNDLE_ID="io.github.trunksvn"
-VERSION="0.3.6-alpha"
+VERSION="0.3.7-alpha"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 ICONSET="$DIST/AppIcon.iconset"
