@@ -17,6 +17,9 @@ struct ContentView: View {
         } detail: {
             detail
         }
+        .onAppear {
+            WindowRouter.shared.openMain = { openWindow(id: "main") }
+        }
         .sheet(isPresented: $showCheckout) {
             CheckoutSheet()
         }
@@ -82,7 +85,7 @@ struct ContentView: View {
 
             Divider()
 
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Button { addLocalWorkingCopy() } label: {
                     Label(L("打开", "Open"), systemImage: "folder.badge.plus")
                 }
@@ -105,6 +108,11 @@ struct ContentView: View {
                     }
                 }
                 .help(L("检查所有工作副本远程更新", "Check all working copies for remote updates"))
+
+                SettingsLink {
+                    Image(systemName: "gearshape")
+                }
+                .help(L("设置 (⌘,)", "Settings (⌘,)"))
             }
             .buttonStyle(.borderless)
             .padding(.horizontal, 10).padding(.vertical, 8)

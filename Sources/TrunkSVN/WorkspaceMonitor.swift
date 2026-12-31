@@ -198,6 +198,7 @@ struct MenuBarView: View {
 
             HStack {
                 Button(L("打开主窗口", "Open Main Window")) { activateMainWindow() }
+                SettingsLink { Text(L("设置…", "Settings…")) }
                 Spacer()
                 Button(L("退出", "Quit")) { NSApp.terminate(nil) }
             }
@@ -205,15 +206,14 @@ struct MenuBarView: View {
         }
         .padding(12)
         .frame(width: 320)
+        .onAppear {
+            WindowRouter.shared.openMain = { openWindow(id: "main") }
+        }
     }
 
     private func activateMainWindow() {
-        NSApp.activate(ignoringOtherApps: true)
-        if let w = NSApp.windows.first(where: { $0.identifier?.rawValue.contains("main") == true || $0.canBecomeMain }) {
-            w.makeKeyAndOrderFront(nil)
-        } else {
-            openWindow(id: "main")
-        }
+        WindowRouter.shared.openMain = { openWindow(id: "main") }
+        WindowRouter.shared.showMainWindow()
     }
 
     private func quickUpdate(_ ref: WorkingCopyRef) {

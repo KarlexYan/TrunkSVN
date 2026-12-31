@@ -2,6 +2,36 @@ import AppKit
 import SVNKit
 import SwiftUI
 
+/// 统一管理主窗口唤起：避免配合 MenuBarExtra 使用时，点红叉关闭主窗口后点 Dock 图标无法重新打开
+@MainActor
+final class WindowRouter {
+    static let shared = WindowRouter()
+    var openMain: (() -> Void)?
+
+    func showMainWindow() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        if let w = NSApp.windows.first(where: { Self.isMainWindow($0) && ($0.isVisible || $0.isMiniaturized) }) {
+            if w.isMiniaturized { w.deminiaturize(nil) }
+            w.makeKeyAndOrderFront(nil)
+            return
+        }
+        openMain?()
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            if let w = NSApp.windows.first(where: { Self.isMainWindow($0) }) {
+                if w.isMiniaturized { w.deminiaturize(nil) }
+                w.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    static func isMainWindow(_ w: NSWindow) -> Bool {
+        guard let id = w.identifier?.rawValue else { return false }
+        return id == "main" || id.hasPrefix("main-")
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -12,8 +42,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            sender.windows.first?.makeKeyAndOrderFront(nil)
+        let hasVisibleAppWindow = sender.windows.contains { w in
+            guard w.isVisible, w.canBecomeMain else { return false }
+            let cls = String(describing: type(of: w))
+            return !cls.contains("StatusBar") && !cls.contains("MenuBarExtra")
+        }
+        if !flag || !hasVisibleAppWindow {
+            Task { @MainActor in WindowRouter.shared.showMainWindow() }
+            return false
         }
         return true
     }
@@ -27,7 +63,7 @@ struct TrunkSVNApp: App {
     @State private var ops = OperationController()
 
     var body: some Scene {
-        WindowGroup("TrunkSVN", id: "main") {
+        Window("TrunkSVN", id: "main") {
             ContentView()
                 .environment(model)
                 .environment(monitor)
@@ -37,12 +73,21 @@ struct TrunkSVNApp: App {
         .defaultSize(width: 1200, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button(L("显示主窗口", "Show Main Window")) {
+                    WindowRouter.shared.showMainWindow()
+                }
+                .keyboardShortcut("0", modifiers: .command)
+
+                Divider()
+
                 Button(L("检出仓库 (Checkout)…", "Checkout Repository…")) {
+                    WindowRouter.shared.showMainWindow()
                     NotificationCenter.default.post(name: .svnOpenCheckout, object: nil)
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
                 Button(L("打开本地工作副本…", "Open Working Copy…")) {
+                    WindowRouter.shared.showMainWindow()
                     NotificationCenter.default.post(name: .svnAddWorkingCopy, object: nil)
                 }
                 .keyboardShortcut("o", modifiers: .command)
