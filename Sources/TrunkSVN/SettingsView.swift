@@ -1,0 +1,156 @@
+import AppKit
+import SVNKit
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WorkspaceMonitor.self) private var monitor
+
+    @State private var svnVersion: String = ""
+    @State private var keys: [String] = []
+
+    var body: some View {
+        TabView {
+            generalTab
+                .tabItem { Label(L("通用", "General"), systemImage: "gearshape") }
+
+            credentialsTab
+                .tabItem { Label(L("账号与钥匙串", "Credentials"), systemImage: "key.fill") }
+        }
+        .padding(16)
+        .frame(width: 560, height: 430)
+        .task {
+            await checkVersion()
+            keys = CredentialStore.allKeys()
+        }
+    }
+
+    private var generalTab: some View {
+        Form {
+            Section(L("界面语言 / Language", "Language / 界面语言")) {
+                Picker(L("显示语言", "Display Language"), selection: Bindable(model).language) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.displayName).tag(lang)
+                    }
+                }
+                .onChange(of: model.language) { _, _ in
+                    model.bumpRefresh()
+                }
+            }
+
+            Section(L("SVN 命令行", "SVN CLI")) {
+                HStack {
+                    TextField(L("svn 路径", "svn path"), text: Bindable(model).svnPath)
+                    Button(L("自动查找", "Auto Detect")) {
+                        if let p = SVNConfig.locateSVN() {
+                            model.svnPath = p
+                            Task { await checkVersion() }
+                        }
+                    }
+                    Button(L("检测", "Verify")) { Task { await checkVersion() } }
+                }
+                LabeledContent(L("当前版本", "Version"), value: svnVersion.isEmpty ? L("检测中…", "Checking…") : svnVersion)
+                Toggle(L("信任自签名 / 异常 HTTPS 服务器证书", "Trust self-signed / untrusted HTTPS certificates"),
+                       isOn: Bindable(model).trustServerCert)
+            }
+
+            Section(L("日志与监控", "Log & Monitor")) {
+                Picker(L("日志每次加载条数", "Log Page Size"), selection: Bindable(model).logPageSize) {
+                    Text("50").tag(50)
+                    Text("100").tag(100)
+                    Text("200").tag(200)
+                    Text("500").tag(500)
+                }
+
+                Picker(L("后台静默检查远程更新", "Background Remote Check"), selection: Bindable(model).monitorIntervalMinutes) {
+                    Text(L("关闭", "Off")).tag(0)
+                    Text(L("每 5 分钟", "Every 5 min")).tag(5)
+                    Text(L("每 10 分钟", "Every 10 min")).tag(10)
+                    Text(L("每 30 分钟", "Every 30 min")).tag(30)
+                    Text(L("每 60 分钟", "Every 60 min")).tag(60)
+                }
+                .onChange(of: model.monitorIntervalMinutes) { _, _ in
+                    monitor.restartTimer()
+                }
+
+                Toggle(L("发现远程新提交时发送 macOS 系统通知", "Send macOS notification on new remote commits"),
+                       isOn: Bindable(model).notifyOnRemoteChanges)
+                    .disabled(model.monitorIntervalMinutes == 0)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var credentialsTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(L("登录 SVN 仓库时默认记住账号密码到 macOS 钥匙串", "Save SVN credentials to macOS Keychain by default"),
+                   isOn: Bindable(model).savePasswords)
+
+            Text(L("已保存的仓库凭据（按协议 + 主机区分）：", "Saved repository credentials (keyed by scheme + host):"))
+                .font(.caption).foregroundStyle(.secondary)
+
+            if keys.isEmpty {
+                Text(L("暂无保存的账号密码。连接需要认证的仓库时会自动弹出登录框并保存。",
+                       "No saved credentials yet. You will be prompted when connecting to an authenticated repository."))
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            } else {
+                List(keys, id: \.self) { key in
+                    HStack {
+                        Image(systemName: "key.fill").foregroundStyle(.orange)
+                        VStack(alignment: .leading) {
+                            Text(key).font(.callout)
+                            if let user = CredentialStore.load(key: key)?.username {
+                                Text(L("用户名：\(user)", "Username: \(user)")).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button(L("修改", "Edit")) { editCredential(key: key) }.controlSize(.small)
+                        Button(L("删除", "Delete"), role: .destructive) {
+                            CredentialStore.delete(key: key)
+                            keys = CredentialStore.allKeys()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .listStyle(.bordered(alternatesRowBackgrounds: true))
+            }
+
+            HStack {
+                Button(L("手动添加仓库账号…", "Add Credential…")) { addCredential() }
+                Spacer()
+                Button(L("刷新列表", "Refresh")) { keys = CredentialStore.allKeys() }
+            }
+        }
+    }
+
+    private func checkVersion() async {
+        do {
+            svnVersion = try await model.client.version()
+        } catch {
+            svnVersion = L("未找到：\(error.localizedDescription)", "Not found: \(error.localizedDescription)")
+        }
+    }
+
+    private func addCredential() {
+        guard let url = AuthPrompter.input(L("添加仓库账号", "Add Repository Credential"),
+                                           detail: L("输入仓库 URL（如 https://svn.company.com:8443）：", "Repository URL (e.g. https://svn.company.com:8443):")),
+              let key = CredentialStore.key(for: url.trimmingCharacters(in: .whitespaces)) else { return }
+        editCredential(key: key)
+    }
+
+    private func editCredential(key: String) {
+        if let (cred, save) = AuthPrompter.prompt(
+            key: key,
+            message: L("输入该主机的 SVN 账号和密码", "Enter SVN username and password for this host"),
+            lastUser: CredentialStore.load(key: key)?.username,
+            defaultSave: true
+        ), save {
+            CredentialStore.save(cred, key: key)
+            keys = CredentialStore.allKeys()
+        }
+    }
+}

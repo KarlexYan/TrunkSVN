@@ -1,0 +1,315 @@
+import AppKit
+import Observation
+import SVNKit
+import SwiftUI
+
+/// 单个工作副本的状态
+@MainActor @Observable
+final class WorkingCopyModel {
+    let ref: WorkingCopyRef
+    var info: InfoEntry?
+    var entries: [StatusEntry] = []
+    var checked: Set<String> = []
+    var selection: Set<String> = []
+    var loading = false
+    var loadError: String?
+    var checkRemote = false
+    var showIgnored = false
+    var filter = ""
+    var message = ""
+    var keepLocks = false
+    var lastLoaded: Date?
+
+    init(ref: WorkingCopyRef) { self.ref = ref }
+
+    var path: String { ref.path }
+    var authURL: String? { info?.url }
+
+    var visibleEntries: [StatusEntry] {
+        let showUnv = AppModel.shared.showUnversioned
+        return entries.filter { e in
+            if e.relativePath == "." && e.effective == .normal && !e.hasIncoming && !e.lockToken { return false }
+            if !showUnv && e.item == .unversioned { return false }
+            if !checkRemote && (e.effective == .normal || e.effective == .none) && !e.lockToken { return false }
+            if !filter.isEmpty && !e.relativePath.localizedCaseInsensitiveContains(filter) { return false }
+            return true
+        }
+    }
+
+    var selectedEntries: [StatusEntry] { entries.filter { selection.contains($0.path) } }
+    var conflictedCount: Int { entries.filter(\.isConflicted).count }
+
+    func reload(_ ops: OperationController) async {
+        loading = true
+        defer { loading = false }
+        let c = AppModel.shared.client
+        do {
+            let info = try await c.info(path)
+            self.info = info
+            let previous = Set(entries.map(\.path))
+            let st = try await c.status(path, showUpdates: checkRemote, noIgnore: showIgnored, authURL: info.url)
+            entries = st.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+            // 新出现的条目按 TortoiseSVN 规则默认勾选（未版本化默认不勾）
+            let current = Set(entries.map(\.path))
+            checked = checked.intersection(current)
+            for e in entries where !previous.contains(e.path) && e.effective.isCommittable { checked.insert(e.path) }
+            selection = selection.intersection(current)
+            loadError = nil
+            lastLoaded = Date()
+        } catch SVNError.certificateFailed(let h, let m) {
+            loadError = SVNError.certificateFailed(host: h, message: m).localizedDescription
+        } catch {
+            loadError = error.localizedDescription
+        }
+    }
+
+    /// 提交勾选的项：未版本化的先 add，丢失的先 delete，新加的目录带上子项
+    func commit(_ ops: OperationController) async -> Bool {
+        let msg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let picked = entries.filter { checked.contains($0.path) && $0.effective != .normal }
+        guard !picked.isEmpty else { ops.errorMessage = L("没有勾选要提交的文件", "No files checked for commit"); return false }
+        if msg.isEmpty && !AuthPrompter.confirm(L("提交说明为空", "Empty Commit Message"), L("确定不写提交说明直接提交吗？", "Commit without a log message?"), ok: L("仍然提交", "Commit Anyway")) { return false }
+        let wcPath = path, auth = authURL
+        let all = entries
+        let keepLocks = self.keepLocks
+        let ok = await ops.perform(L("提交到 \(info?.relativeURL ?? info?.url ?? "")", "Commit to \(info?.relativeURL ?? info?.url ?? "")")) { c, handle, out in
+            let unversioned = picked.filter { $0.item == .unversioned }.map(\.path)
+            if !unversioned.isEmpty {
+                out(L10n.t("添加 \(unversioned.count) 个未版本化项…", "Adding \(unversioned.count) unversioned item(s)..."), false)
+                try await c.add(unversioned, depth: .infinity)
+            }
+            let missing = picked.filter { $0.item == .missing }.map(\.path)
+            if !missing.isEmpty {
+                out(L10n.t("删除 \(missing.count) 个丢失项…", "Deleting \(missing.count) missing item(s)..."), false)
+                try await c.delete(missing)
+            }
+            var targets = Set(picked.map(\.path))
+            // 新增目录：把其下所有变更也纳入（因为用 --depth empty 提交）
+            for e in picked where e.isDirectory && (e.item == .unversioned || e.item == .added || e.item == .replaced) {
+                let sub = try await c.status(e.path)
+                for s in sub where s.item != .unversioned && s.item != .ignored { targets.insert(s.path) }
+            }
+            // 勾了子项却没勾新增的父目录：自动补上父目录
+            let byPath = Dictionary(all.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+            for t in Array(targets) {
+                var parent = (t as NSString).deletingLastPathComponent
+                while parent.count > wcPath.count, let pe = byPath[parent] {
+                    if pe.item == .added || pe.item == .unversioned { targets.insert(parent) }
+                    parent = (parent as NSString).deletingLastPathComponent
+                }
+            }
+            // 已删除目录下的子项无需单独列出
+            let deletedDirs = picked.filter { $0.item == .deleted }.map { $0.path + "/" }
+            let final = targets.filter { t in !deletedDirs.contains { t.hasPrefix($0) } }.sorted()
+            let rev = try await c.commit(final, message: msg, keepLocks: keepLocks, authURL: auth, handle: handle, onLine: out)
+            return rev.map { L10n.t("已提交为版本 r\($0)", "Committed revision r\($0)") }
+        }
+        if ok {
+            AppModel.shared.noteMessage(msg)
+            message = ""
+        }
+        await reload(ops)
+        return ok
+    }
+}
+
+struct WorkingCopyView: View {
+    let ref: WorkingCopyRef
+    @State private var wc: WorkingCopyModel
+    @State private var tab: Tab = .changes
+    @State private var sheet: WCSheet?
+    @Environment(AppModel.self) private var model
+    @Environment(OperationController.self) private var ops
+    @Environment(\.openWindow) private var openWindow
+
+    enum Tab: String, CaseIterable {
+        case changes, log
+        @MainActor var title: String {
+            switch self {
+            case .changes: return L("变更", "Changes")
+            case .log: return L("日志", "Log")
+            }
+        }
+    }
+
+    init(ref: WorkingCopyRef) {
+        self.ref = ref
+        _wc = State(initialValue: WorkingCopyModel(ref: ref))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            WCHeader(wc: wc)
+            Divider()
+            switch tab {
+            case .changes:
+                ChangesView(wc: wc, sheet: $sheet)
+            case .log:
+                LogView(target: LogTarget(target: wc.path, title: ref.name, wcPath: wc.path))
+                    .id(model.refreshToken)
+            }
+        }
+        .navigationTitle(ref.name)
+        .navigationSubtitle(wc.info?.relativeURL ?? ref.path)
+        .toolbar { toolbar }
+        .task(id: model.refreshToken) { await wc.reload(ops) }
+        .sheet(item: $sheet) { s in
+            WCSheetView(sheet: s, wc: wc)
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Picker("", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { Text($0.title) }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 140)
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button { Task { await WCActions.update(wc, ops: ops) } } label: {
+                Label(L("更新", "Update"), systemImage: "arrow.down.circle")
+            }
+            .help(L("SVN 更新 (⌘U)", "SVN Update (⌘U)"))
+            .keyboardShortcut("u", modifiers: .command)
+
+            Button { tab = .changes } label: { Label(L("提交", "Commit"), systemImage: "arrow.up.circle") }
+                .help(L("切换到提交视图", "Switch to Commit View"))
+
+            Button { Task { await wc.reload(ops) } } label: { Label(L("刷新", "Refresh"), systemImage: "arrow.clockwise") }
+                .keyboardShortcut("r", modifiers: .command)
+                .help(L("刷新状态 (⌘R)", "Refresh Status (⌘R)"))
+
+            Menu {
+                Button(L("更新到版本…", "Update to Revision…")) { sheet = .updateTo }
+                Button(L("显示日志（新窗口）", "Show Log (New Window)")) {
+                    openWindow(value: LogTarget(target: wc.path, title: ref.name, wcPath: wc.path))
+                }
+                Button(L("仓库浏览器", "Repo Browser")) {
+                    model.selection = .repoBrowser(wc.info?.url)
+                }
+                Divider()
+                Button(L("切换（Switch）…", "Switch…")) { sheet = .switchTo }
+                Button(L("合并（Merge）…", "Merge…")) { sheet = .merge }
+                Button(L("创建分支/标签…", "Branch / Tag…")) { sheet = .branchTag }
+                Button(L("重定位仓库地址（Relocate）…", "Relocate…")) { sheet = .relocate }
+                Divider()
+                Button(L("清理（Cleanup）…", "Cleanup…")) { sheet = .cleanup }
+                Button(L("属性（svn:ignore / externals）…", "Properties (svn:ignore / externals)…")) { sheet = .properties }
+                Button(L("导出…", "Export…")) { Task { await WCActions.export(wc, ops: ops) } }
+                Divider()
+                Button(L("在 Finder 中显示", "Reveal in Finder")) { Shell.revealInFinder(wc.path) }
+                Button(L("在终端中打开", "Open in Terminal")) { Shell.openInTerminal(wc.path) }
+                Button(L("复制仓库 URL", "Copy Repository URL")) { Shell.copy(wc.info?.url ?? "") }
+            } label: {
+                Label(L("更多", "More"), systemImage: "ellipsis.circle")
+            }
+        }
+    }
+}
+
+struct WCHeader: View {
+    let wc: WorkingCopyModel
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "folder.badge.gearshape").font(.title2).foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(wc.info?.url ?? "…").font(.callout).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                Text(wc.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            if let info = wc.info {
+                stat(L("版本", "Revision"), "r\(info.revision.map(String.init) ?? "-")")
+                stat(L("最后修改", "Last Changed"), "r\(info.lastChangedRevision.map(String.init) ?? "-") · \(info.lastChangedAuthor ?? "")")
+            }
+            if wc.conflictedCount > 0 {
+                Label(L("\(wc.conflictedCount) 个冲突", "\(wc.conflictedCount) Conflict(s)"), systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange).font(.callout)
+            }
+            if wc.loading { ProgressView().controlSize(.small) }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+
+    private func stat(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            Text(value).font(.callout).monospacedDigit()
+        }
+    }
+}
+
+/// 状态图标（对应 TortoiseSVN 的图标覆盖层）
+struct StatusBadge: View {
+    let kind: StatusKind
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: Self.icon(kind)).foregroundStyle(Self.color(kind))
+            if !compact { Text(kind.label).foregroundStyle(Self.color(kind)) }
+        }
+    }
+
+    static func icon(_ k: StatusKind) -> String {
+        switch k {
+        case .modified: return "pencil.circle.fill"
+        case .added: return "plus.circle.fill"
+        case .deleted: return "minus.circle.fill"
+        case .replaced: return "arrow.triangle.2.circlepath.circle.fill"
+        case .conflicted: return "exclamationmark.triangle.fill"
+        case .unversioned: return "questionmark.circle"
+        case .missing: return "exclamationmark.circle"
+        case .ignored: return "eye.slash"
+        case .obstructed, .incomplete: return "xmark.octagon"
+        case .external: return "link.circle"
+        case .merged: return "arrow.triangle.merge"
+        case .normal, .none: return "checkmark.circle.fill"
+        }
+    }
+
+    static func color(_ k: StatusKind) -> Color {
+        switch k {
+        case .modified: return .red
+        case .added: return .blue
+        case .deleted, .missing: return .red
+        case .replaced: return .purple
+        case .conflicted: return .orange
+        case .unversioned, .ignored: return .secondary
+        case .obstructed, .incomplete: return .red
+        case .external: return .teal
+        case .merged: return .green
+        case .normal, .none: return .green
+        }
+    }
+}
+
+enum WCSheet: String, Identifiable {
+    case updateTo, switchTo, merge, branchTag, cleanup, relocate, properties
+    var id: String { rawValue }
+}
+
+/// 工作副本级操作
+@MainActor
+enum WCActions {
+    static func update(_ wc: WorkingCopyModel, paths: [String]? = nil, revision: Revision = .head, ops: OperationController) async {
+        let targets = paths ?? [wc.path]
+        let auth = wc.authURL
+        await ops.perform(L("更新 \(wc.ref.name)", "Update \(wc.ref.name)")) { c, h, out in
+            let rev = try await c.update(targets, revision: revision, authURL: auth, handle: h, onLine: out)
+            return rev.map { L10n.t("已更新到 r\($0)", "Updated to r\($0)") }
+        }
+    }
+
+    static func export(_ wc: WorkingCopyModel, ops: OperationController) async {
+        guard let dir = Shell.chooseFolder(title: L("选择导出到的文件夹", "Choose Export Destination")) else { return }
+        let dest = (dir as NSString).appendingPathComponent(wc.ref.name)
+        let src = wc.path
+        await ops.perform(L("导出到 \(dest)", "Export to \(dest)")) { c, h, out in
+            try await c.export(src, to: dest, revision: nil, handle: h, onLine: out)
+            return L10n.t("已导出", "Exported")
+        }
+    }
+}

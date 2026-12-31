@@ -1,0 +1,185 @@
+import Foundation
+import SVNKit
+
+// 冒烟测试：建本地仓库，覆盖 checkout/add/commit/status/diff/log/list/冲突/锁/分支/切换/合并/忽略
+@main
+struct Smoke {
+    static var failures = 0
+
+    static func check(_ cond: Bool, _ msg: String) {
+        print(cond ? "  ✅ \(msg)" : "  ❌ \(msg)")
+        if !cond { failures += 1 }
+    }
+
+    static func sh(_ args: String...) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: args[0])
+        p.arguments = Array(args.dropFirst())
+        try p.run(); p.waitUntilExit()
+    }
+
+    static func main() async {
+        do { try await runAll() } catch {
+            print("❌ 异常：\(error.localizedDescription)")
+            failures += 1
+        }
+        print(failures == 0 ? "\n全部通过" : "\n失败 \(failures) 项")
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    static func runAll() async throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("trunksvn-smoke-\(UUID().uuidString.prefix(6))").resolvingSymlinksInPath().path
+        try fm.createDirectory(atPath: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(atPath: base) }
+        let repo = base + "/repo"
+        try sh("/opt/homebrew/bin/svnadmin", "create", repo)
+        // 允许改 revprop 无关紧要；锁需要用户名，file:// 下 svn 使用系统用户名
+        let root = "file://" + repo
+        guard let svn = SVNConfig.locateSVN() else { throw SVNError.svnNotFound }
+        let c = SVNClient(config: SVNConfig(svnPath: svn))
+
+        print("版本：\(try await c.version())")
+
+        print("1. 建目录 / 检出")
+        try await c.mkdir(url: root + "/trunk", message: "init trunk")
+        try await c.mkdir(url: root + "/branches", message: "init branches")
+        let list = try await c.list(root)
+        check(list.map(\.name) == ["branches", "trunk"], "list 根目录：\(list.map(\.name))")
+        let wc = base + "/wc 中文@1"   // 带空格、中文、@ 的路径
+        try await c.checkout(url: root + "/trunk", to: wc)
+        let info = try await c.info(wc)
+        check(info.url.hasSuffix("/trunk") && info.revision == 2, "info url=\(info.url) rev=\(info.revision ?? -1)")
+        check(info.wcRoot == wc, "wcRoot=\(info.wcRoot ?? "nil")")
+
+        print("2. 新增 / 提交")
+        try "line1\nline2\nline3\n".write(toFile: wc + "/a.txt", atomically: true, encoding: .utf8)
+        try fm.createDirectory(atPath: wc + "/sub", withIntermediateDirectories: true)
+        try "x\n".write(toFile: wc + "/sub/b.txt", atomically: true, encoding: .utf8)
+        var st = try await c.status(wc)
+        check(st.contains { $0.relativePath == "a.txt" && $0.item == .unversioned }, "a.txt 未版本化")
+        check(st.contains { $0.relativePath == "sub" && $0.isDirectory }, "sub 目录识别")
+        try await c.add([wc + "/a.txt", wc + "/sub"])
+        st = try await c.status(wc)
+        check(st.filter { $0.item == .added }.count == 3, "add 后 3 项 added：\(st.map { "\($0.relativePath)=\($0.item)" })")
+        let lines = Lock()
+        let rev = try await c.commit(st.map(\.path), message: "添加文件\n第二行", authURL: root) { l, _ in lines.add(l) }
+        check(rev == 3, "提交版本号 \(rev ?? -1)，输出 \(lines.count) 行")
+
+        print("3. 修改 / diff")
+        try "line1\nline2 changed\nline3\nline4\n".write(toFile: wc + "/a.txt", atomically: true, encoding: .utf8)
+        st = try await c.status(wc)
+        check(st.count == 1 && st[0].item == .modified, "a.txt modified")
+        let baseText = TextDecoding.decode(try await c.cat(wc + "/a.txt", revision: .base)).text
+        let rows = LineDiff.rows(old: baseText, new: try String(contentsOfFile: wc + "/a.txt", encoding: .utf8))
+        let s = LineDiff.stats(rows)
+        check(rows.count == 4 && s.added == 2 && s.removed == 1, "diff 行 \(rows.count) +\(s.added) -\(s.removed)")
+        try await c.commit([wc + "/a.txt"], message: "修改 a", authURL: root)
+
+        print("4. 日志")
+        let log = try await c.log(wc, limit: 10)
+        check(log.first?.revision == 4 && log.first?.message == "修改 a", "log 最新 r\(log.first?.revision ?? -1) \(log.first?.message ?? "")")
+        check(log.contains { $0.message == "添加文件\n第二行" && $0.paths.count == 3 }, "多行提交信息与变更路径")
+        let page2 = try await c.log(root, limit: 2, startRevision: 2)
+        check(page2.map(\.revision) == [2, 1], "分页 \(page2.map(\.revision))")
+        let prev = TextDecoding.decode(try await c.cat(root + "/trunk/a.txt", revision: .number(3), pegRevision: 4)).text
+        check(prev == "line1\nline2\nline3\n", "cat 历史版本")
+
+        print("5. 冲突")
+        let wc2 = base + "/wc2"
+        try await c.checkout(url: root + "/trunk", to: wc2)
+        try "line1\nline2 THEIRS\nline3\nline4\n".write(toFile: wc2 + "/a.txt", atomically: true, encoding: .utf8)
+        try await c.commit([wc2 + "/a.txt"], message: "theirs", authURL: root)
+        try "line1\nline2 MINE\nline3\nline4\n".write(toFile: wc + "/a.txt", atomically: true, encoding: .utf8)
+        let upRev = try await c.update([wc], authURL: root)
+        check(upRev == 5, "update 到 r\(upRev ?? -1)")
+        st = try await c.status(wc)
+        check(st.contains { $0.relativePath == "a.txt" && $0.isConflicted }, "a.txt 冲突")
+        let cinfo = try await c.info(wc + "/a.txt")
+        check(cinfo.conflictFiles?.mine != nil && cinfo.conflictFiles?.theirs != nil, "冲突文件 \(String(describing: cinfo.conflictFiles))")
+        try await c.resolve([wc + "/a.txt"], accept: .theirsFull)
+        let resolved = try String(contentsOfFile: wc + "/a.txt", encoding: .utf8)
+        check(resolved.contains("THEIRS"), "theirs-full 解决")
+
+        print("6. 远程更新检查 / 锁")
+        try "y\n".write(toFile: wc2 + "/sub/b.txt", atomically: true, encoding: .utf8)
+        try await c.commit([wc2 + "/sub/b.txt"], message: "b", authURL: root)
+        st = try await c.status(wc, showUpdates: true, authURL: root)
+        check(st.contains { $0.relativePath == "sub/b.txt" && $0.hasIncoming }, "status -u 发现远程修改")
+        try await c.update([wc], authURL: root)
+        try await c.lock([wc + "/a.txt"], message: "editing", authURL: root)
+        st = try await c.status(wc)
+        check(st.contains { $0.relativePath == "a.txt" && $0.lockToken }, "已加锁")
+        try await c.unlock([wc + "/a.txt"], authURL: root)
+
+        print("7. 分支 / 切换 / 合并")
+        let br = root + "/branches/feature"
+        let brRev = try await c.copy(from: root + "/trunk", to: br, message: "建分支", authURL: root)
+        check(brRev != nil, "建分支 r\(brRev ?? -1)")
+        try "z\n".write(toFile: wc2 + "/c.txt", atomically: true, encoding: .utf8)
+        try await c.update([wc2], authURL: root)
+        try await c.add([wc2 + "/c.txt"])
+        try await c.commit([wc2 + "/c.txt"], message: "trunk 新增 c", authURL: root)
+        try await c.switchTo(br, path: wc)
+        check(try await c.info(wc).url == br, "切换到分支")
+        let eligible = try await c.mergeinfoEligible(source: root + "/trunk", target: wc)
+        check(!eligible.isEmpty, "可合并版本 \(eligible)")
+        try await c.merge(source: root + "/trunk", into: wc, range: .all)
+        check(fm.fileExists(atPath: wc + "/c.txt"), "合并后 c.txt 出现")
+        try await c.revert([wc], recursive: true)
+
+        print("8. 忽略 / 清理 / 删除 / 还原")
+        try "tmp\n".write(toFile: wc + "/build.log", atomically: true, encoding: .utf8)
+        try await c.addToIgnore(wc + "/build.log")
+        st = try await c.status(wc)
+        check(!st.contains { $0.relativePath == "build.log" }, "build.log 已忽略")
+        try await c.revert([wc], recursive: true)
+        try await c.delete([wc + "/sub/b.txt"])
+        st = try await c.status(wc)
+        check(st.contains { $0.relativePath == "sub/b.txt" && $0.item == .deleted }, "删除标记")
+        try await c.revert([wc + "/sub/b.txt"])
+        try await c.cleanup(wc)
+        st = try await c.status(wc)
+        check(st.filter { $0.item != .unversioned }.isEmpty, "还原后干净：\(st.map(\.relativePath))")
+
+        print("9. 跨版本差异摘要与增量变更包导出")
+        let diffSum = try await c.diffSummarize(from: root + "/trunk", oldRev: .number(3), to: root + "/trunk", newRev: .number(8))
+        check(diffSum.contains { $0.path.hasSuffix("c.txt") && $0.actionCode == "A" }, "diffSummarize 发现新增 c.txt：\(diffSum.map { "\($0.actionCode):\($0.path)" })")
+        let trunkLogs = try await c.log(root + "/trunk", limit: 10)
+        let pickedLogs = trunkLogs.filter { $0.revision >= 4 }
+        let plan = IncrementalExporter.plan(from: pickedLogs, rootURL: root, baseURL: root + "/trunk")
+        let patchDir = base + "/patch-out"
+        let expRes = try await IncrementalExporter.export(
+            items: plan, logEntries: pickedLogs, title: "trunk", toDirectory: patchDir,
+            writeManifest: true, createZip: true, client: c, authURL: root)
+        check(expRes.exportedFiles >= 2 && fm.fileExists(atPath: patchDir + "/c.txt") && fm.fileExists(atPath: patchDir + "/CHANGELOG.txt"),
+              "增量导出 \(expRes.exportedFiles) 文件 + CHANGELOG.txt")
+        check(expRes.zipPath != nil && fm.fileExists(atPath: expRes.zipPath!), "生成 zip 压缩包 \(expRes.zipPath ?? "nil")")
+
+        print("10. 三语本地化检查（简/繁/英）")
+        let savedLang = L10n.language
+        defer { L10n.language = savedLang }
+        L10n.language = .zhHans
+        check(StatusKind.modified.label == "已修改" && L10n.t("文件夹", "Folder") == "文件夹", "简体中文正常")
+        L10n.language = .zhHant
+        check(StatusKind.conflicted.label == "衝突" && L10n.t("保存到钥匙串", "Save to Keychain") == "儲存到鑰匙圈", "繁體中文术语+字形正常：\(L10n.t("保存到钥匙串", "Save to Keychain"))")
+        L10n.language = .en
+        check(StatusKind.modified.label == "Modified" && Depth.infinity.label == "Fully recursive", "English normal")
+        L10n.language = savedLang
+
+        print("11. 错误处理")
+        do {
+            _ = try await c.info(base + "/not-a-wc")
+            check(false, "非工作副本应报错")
+        } catch {
+            check(error.localizedDescription.contains("E155007") || error.localizedDescription.contains("not a working copy"),
+                  "非工作副本报错：\(error.localizedDescription)")
+        }
+    }
+
+    final class Lock: @unchecked Sendable {
+        private let l = NSLock(); private var n = 0
+        func add(_ s: String) { l.lock(); n += 1; l.unlock() }
+        var count: Int { l.lock(); defer { l.unlock() }; return n }
+    }
+}
