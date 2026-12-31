@@ -109,6 +109,25 @@ struct ContentView: View {
                 }
                 .help(L("检查所有工作副本远程更新", "Check all working copies for remote updates"))
 
+                Menu {
+                    ForEach(AppTheme.allCases) { t in
+                        Button {
+                            model.theme = t
+                        } label: {
+                            HStack {
+                                Label(t.displayName, systemImage: t.icon)
+                                if model.theme == t { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: model.theme.icon)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(L("外观主题：\(model.theme.displayName)", "Appearance: \(model.theme.displayName)"))
+
                 SettingsLink {
                     Image(systemName: "gearshape")
                 }

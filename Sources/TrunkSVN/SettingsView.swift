@@ -18,7 +18,7 @@ struct SettingsView: View {
                 .tabItem { Label(L("账号与钥匙串", "Credentials"), systemImage: "key.fill") }
         }
         .padding(16)
-        .frame(width: 560, height: 430)
+        .frame(width: 560, height: 470)
         .task {
             await checkVersion()
             keys = CredentialStore.allKeys()
@@ -27,7 +27,14 @@ struct SettingsView: View {
 
     private var generalTab: some View {
         Form {
-            Section(L("界面语言 / Language", "Language / 界面语言")) {
+            Section(L("外观与语言 / Appearance & Language", "Appearance & Language")) {
+                Picker(L("外观主题", "Appearance"), selection: Bindable(model).theme) {
+                    ForEach(AppTheme.allCases) { t in
+                        Label(t.displayName, systemImage: t.icon).tag(t)
+                    }
+                }
+                .pickerStyle(.segmented)
+
                 Picker(L("显示语言", "Display Language"), selection: Bindable(model).language) {
                     ForEach(AppLanguage.allCases) { lang in
                         Text(lang.displayName).tag(lang)

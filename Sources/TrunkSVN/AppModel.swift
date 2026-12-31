@@ -29,6 +29,36 @@ enum SidebarItem: Hashable {
     case repoBrowser(String?)
 }
 
+/// 应用外观主题：跟随系统 / 浅色 / 深色
+enum AppTheme: String, CaseIterable, Identifiable, Codable {
+    case system, light, dark
+    var id: String { rawValue }
+
+    @MainActor var displayName: String {
+        switch self {
+        case .system: return L("跟随系统", "System")
+        case .light: return L("浅色模式", "Light")
+        case .dark: return L("深色模式", "Dark")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+
+    @MainActor func apply() {
+        switch self {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 /// 快捷双语函数：在 SwiftUI 视图中自动建立对 AppModel.shared.language 的依赖，切换语言立即生效
 @MainActor
 @inline(__always)
@@ -45,6 +75,12 @@ final class AppModel {
     private let defaults = UserDefaults.standard
 
     var language: AppLanguage { didSet { L10n.language = language } }
+    var theme: AppTheme {
+        didSet {
+            defaults.set(theme.rawValue, forKey: "appTheme")
+            theme.apply()
+        }
+    }
     var svnPath: String { didSet { defaults.set(svnPath, forKey: "svnPath") } }
     var trustServerCert: Bool { didSet { defaults.set(trustServerCert, forKey: "trustServerCert") } }
     var logPageSize: Int { didSet { defaults.set(logPageSize, forKey: "logPageSize") } }
@@ -64,6 +100,7 @@ final class AppModel {
 
     private init() {
         language = L10n.language
+        theme = defaults.string(forKey: "appTheme").flatMap(AppTheme.init(rawValue:)) ?? .system
         svnPath = defaults.string(forKey: "svnPath") ?? SVNConfig.locateSVN() ?? "/opt/homebrew/bin/svn"
         trustServerCert = defaults.bool(forKey: "trustServerCert")
         logPageSize = defaults.object(forKey: "logPageSize") as? Int ?? 100
