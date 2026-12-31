@@ -44,7 +44,7 @@ public final class ProcessHandle: @unchecked Sendable {
     }
 }
 
-/// 在后台线程运行外部命令，支持逐行回调、stdin 输入与取消
+/// 在后台线程运行外部命令，支持逐行回调、stdin 输入与 Task 级自动取消
 public enum ProcessRunner {
     public static func run(
         executable: String,
@@ -55,73 +55,83 @@ public enum ProcessRunner {
         handle: ProcessHandle? = nil,
         onLine: (@Sendable (String, Bool) -> Void)? = nil   // (行内容, 是否 stderr)
     ) async throws -> ProcessResult {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<ProcessResult, Error>) in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: executable)
-                p.arguments = arguments
-                if let environment { p.environment = environment }
-                if let currentDirectory { p.currentDirectoryURL = URL(fileURLWithPath: currentDirectory) }
+        try Task.checkCancellation()
+        let effectiveHandle = handle ?? ProcessHandle()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<ProcessResult, Error>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    if effectiveHandle.isCancelled || Task.isCancelled {
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: executable)
+                    p.arguments = arguments
+                    if let environment { p.environment = environment }
+                    if let currentDirectory { p.currentDirectoryURL = URL(fileURLWithPath: currentDirectory) }
 
-                let outPipe = Pipe(), errPipe = Pipe()
-                p.standardOutput = outPipe
-                p.standardError = errPipe
-                let inPipe: Pipe? = stdin != nil ? Pipe() : nil
-                p.standardInput = inPipe ?? FileHandle.nullDevice
+                    let outPipe = Pipe(), errPipe = Pipe()
+                    p.standardOutput = outPipe
+                    p.standardError = errPipe
+                    let inPipe: Pipe? = stdin != nil ? Pipe() : nil
+                    p.standardInput = inPipe ?? FileHandle.nullDevice
 
-                if let handle, !handle.attach(p) {
-                    cont.resume(throwing: CancellationError())
-                    return
-                }
-                do {
-                    try p.run()
-                } catch {
-                    cont.resume(throwing: SVNError.launchFailed("\(executable): \(error.localizedDescription)"))
-                    return
-                }
-                if let inPipe, let stdin {
-                    let fh = inPipe.fileHandleForWriting
-                    try? fh.write(contentsOf: stdin)
-                    try? fh.close()
-                }
+                    if !effectiveHandle.attach(p) {
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    do {
+                        try p.run()
+                    } catch {
+                        cont.resume(throwing: SVNError.launchFailed("\(executable): \(error.localizedDescription)"))
+                        return
+                    }
+                    if let inPipe, let stdin {
+                        let fh = inPipe.fileHandleForWriting
+                        try? fh.write(contentsOf: stdin)
+                        try? fh.close()
+                    }
 
-                let group = DispatchGroup()
-                let outBuf = Buffer(), errBuf = Buffer()
-                for (pipe, buf, isErr) in [(outPipe, outBuf, false), (errPipe, errBuf, true)] {
-                    group.enter()
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        let fh = pipe.fileHandleForReading
-                        var pending = Data()
-                        while true {
-                            let chunk = fh.availableData
-                            if chunk.isEmpty { break }
-                            buf.append(chunk)
-                            if let onLine {
-                                pending.append(chunk)
-                                while let nl = pending.firstIndex(of: 0x0A) {
-                                    let lineData = pending[pending.startIndex..<nl]
-                                    pending.removeSubrange(pending.startIndex...nl)
-                                    var s = String(decoding: lineData, as: UTF8.self)
-                                    if s.hasSuffix("\r") { s.removeLast() }
-                                    onLine(s, isErr)
+                    let group = DispatchGroup()
+                    let outBuf = Buffer(), errBuf = Buffer()
+                    for (pipe, buf, isErr) in [(outPipe, outBuf, false), (errPipe, errBuf, true)] {
+                        group.enter()
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            let fh = pipe.fileHandleForReading
+                            var pending = Data()
+                            while true {
+                                let chunk = fh.availableData
+                                if chunk.isEmpty { break }
+                                buf.append(chunk)
+                                if let onLine {
+                                    pending.append(chunk)
+                                    while let nl = pending.firstIndex(of: 0x0A) {
+                                        let lineData = pending[pending.startIndex..<nl]
+                                        pending.removeSubrange(pending.startIndex...nl)
+                                        var s = String(decoding: lineData, as: UTF8.self)
+                                        if s.hasSuffix("\r") { s.removeLast() }
+                                        onLine(s, isErr)
+                                    }
                                 }
                             }
+                            if let onLine, !pending.isEmpty {
+                                onLine(String(decoding: pending, as: UTF8.self), isErr)
+                            }
+                            group.leave()
                         }
-                        if let onLine, !pending.isEmpty {
-                            onLine(String(decoding: pending, as: UTF8.self), isErr)
-                        }
-                        group.leave()
                     }
-                }
-                group.wait()
-                p.waitUntilExit()
+                    group.wait()
+                    p.waitUntilExit()
 
-                if handle?.isCancelled == true {
-                    cont.resume(throwing: CancellationError())
-                    return
+                    if effectiveHandle.isCancelled {
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    cont.resume(returning: ProcessResult(exitCode: p.terminationStatus, stdout: outBuf.data, stderr: errBuf.data))
                 }
-                cont.resume(returning: ProcessResult(exitCode: p.terminationStatus, stdout: outBuf.data, stderr: errBuf.data))
             }
+        } onCancel: {
+            effectiveHandle.cancel()
         }
     }
 

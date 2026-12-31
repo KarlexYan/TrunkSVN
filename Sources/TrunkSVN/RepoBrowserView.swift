@@ -224,7 +224,7 @@ struct RepoBrowserView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List(entries, selection: $selection) { entry in
+            List(entries, id: \.name, selection: $selection) { entry in
                 HStack(spacing: 8) {
                     Image(systemName: entry.kind == .dir ? "folder.fill" : "doc.text")
                         .foregroundStyle(entry.kind == .dir ? Color.accentColor : .secondary)
@@ -252,10 +252,17 @@ struct RepoBrowserView: View {
                 }
                 .padding(.vertical, 1)
                 .tag(entry.name)
-                .contextMenu { entryMenu(entry) }
-                .onTapGesture(count: 2) { openEntry(entry) }
             }
             .listStyle(.inset(alternatesRowBackgrounds: true))
+            .contextMenu(forSelectionType: String.self) { names in
+                if let name = names.first, let entry = entries.first(where: { $0.name == name }) {
+                    entryMenu(entry)
+                }
+            } primaryAction: { names in
+                if let name = names.first, let entry = entries.first(where: { $0.name == name }) {
+                    openEntry(entry)
+                }
+            }
         }
     }
 

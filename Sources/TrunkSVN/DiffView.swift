@@ -2,7 +2,7 @@ import SVNKit
 import SwiftUI
 
 /// 要对比什么
-enum DiffRequest: Hashable {
+enum DiffRequest: Hashable, Sendable {
     /// 工作副本文件 vs BASE
     case working(StatusEntry)
     /// 某次提交中的某个路径：rootURL + path，版本 rev
@@ -13,17 +13,98 @@ enum DiffRequest: Hashable {
     case remotePair(oldURL: String, oldRev: Revision, newURL: String, newRev: Revision, action: String, kind: NodeKind)
 }
 
-struct DiffContent {
+enum DiffDisplayItem: Identifiable, Sendable {
+    case row(DiffRow)
+    case fold(start: Int, count: Int)
+    var id: Int {
+        switch self {
+        case .row(let r): return r.id
+        case .fold(let s, _): return -1 - s
+        }
+    }
+}
+
+struct DiffContent: Sendable {
     var leftTitle: String
     var rightTitle: String
     var rows: [DiffRow] = []
+    var allItems: [DiffDisplayItem] = []
+    var changeOnlyItems: [DiffDisplayItem] = []
+    var changeStarts: [Int] = []
+    var addedCount: Int = 0
+    var removedCount: Int = 0
+    var numberWidth: CGFloat = 32
     var isBinary = false
     var note: String?
     var encoding: String = ""
 }
 
+/// 线程安全轻量 LRU 缓存：同一工作副本内切换文件对比时零延迟瞬时命中，避免重复 fork `svn cat`
+private final class DiffCache: @unchecked Sendable {
+    static let shared = DiffCache()
+
+    struct Key: Hashable {
+        var request: DiffRequest
+        var language: AppLanguage
+        var token: Int
+        var mtime: TimeInterval?
+        var size: UInt64?
+    }
+
+    private let lock = NSLock()
+    private var storage: [Key: DiffContent] = [:]
+    private var order: [Key] = []
+    private let capacity = 48
+
+    func makeKey(request: DiffRequest, language: AppLanguage, token: Int) -> Key {
+        switch request {
+        case .working(let e):
+            let attrs = try? FileManager.default.attributesOfItem(atPath: e.path)
+            let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate
+            let size = (attrs?[.size] as? NSNumber)?.uint64Value
+            return Key(request: request, language: language, token: token, mtime: mtime, size: size)
+        case .files(let l, _, let r, _):
+            let la = try? FileManager.default.attributesOfItem(atPath: l)
+            let ra = try? FileManager.default.attributesOfItem(atPath: r)
+            let mtime = max(
+                (la?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0,
+                (ra?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+            )
+            let size = ((la?[.size] as? NSNumber)?.uint64Value ?? 0) ^ (((ra?[.size] as? NSNumber)?.uint64Value ?? 0) << 1)
+            return Key(request: request, language: language, token: token, mtime: mtime, size: size)
+        case .revision, .remotePair:
+            // 历史提交与显式版本对比内容不可变，不受 refreshToken 影响
+            return Key(request: request, language: language, token: 0, mtime: nil, size: nil)
+        }
+    }
+
+    func get(_ key: Key) -> DiffContent? {
+        lock.lock(); defer { lock.unlock() }
+        guard let v = storage[key] else { return nil }
+        if let idx = order.firstIndex(of: key) {
+            order.remove(at: idx)
+            order.append(key)
+        }
+        return v
+    }
+
+    func set(_ value: DiffContent, for key: Key) {
+        lock.lock(); defer { lock.unlock() }
+        storage[key] = value
+        if let idx = order.firstIndex(of: key) {
+            order.remove(at: idx)
+        }
+        order.append(key)
+        while order.count > capacity {
+            let evicted = order.removeFirst()
+            storage.removeValue(forKey: evicted)
+        }
+    }
+}
+
 enum DiffLoader {
-    static func load(_ req: DiffRequest, client c: SVNClient) async throws -> DiffContent {
+    /// 全部文件 IO、解码与行级 diff 计算都在后台线程完成，不阻塞主线程交互
+    nonisolated static func load(_ req: DiffRequest, client c: SVNClient) async throws -> DiffContent {
         switch req {
         case .working(let e):
             let name = URL(fileURLWithPath: e.path).lastPathComponent
@@ -40,7 +121,11 @@ enum DiffLoader {
                 default: return false
                 }
             }()
-            if hasBase { left = (try? await c.cat(e.path, revision: .base)) ?? Data() }
+            if hasBase {
+                try Task.checkCancellation()
+                left = (try? await c.cat(e.path, revision: .base)) ?? Data()
+            }
+            try Task.checkCancellation()
             if FileManager.default.fileExists(atPath: e.path) && e.item != .deleted {
                 right = (try? Data(contentsOf: URL(fileURLWithPath: e.path))) ?? Data()
             }
@@ -100,7 +185,7 @@ enum DiffLoader {
         }
     }
 
-    static func build(_ l: Data, _ r: Data, leftTitle: String, rightTitle: String) -> DiffContent {
+    nonisolated static func build(_ l: Data, _ r: Data, leftTitle: String, rightTitle: String) -> DiffContent {
         let a = TextDecoding.decode(l), b = TextDecoding.decode(r)
         if a.isBinary || b.isBinary {
             return DiffContent(leftTitle: leftTitle, rightTitle: rightTitle, isBinary: true,
@@ -108,12 +193,50 @@ enum DiffLoader {
                                             "Binary file: \(Fmt.size(Int64(l.count))) → \(Fmt.size(Int64(r.count)))"))
         }
         let rows = LineDiff.rows(old: a.text, new: b.text)
-        return DiffContent(leftTitle: leftTitle, rightTitle: rightTitle, rows: rows,
-                           note: rows.isEmpty ? L10n.t("（空文件）", "(Empty file)") : nil,
-                           encoding: b.encoding == "UTF-8" ? a.encoding : b.encoding)
+        let stats = LineDiff.stats(rows)
+        var starts: [Int] = []
+        for (i, r) in rows.enumerated() where r.kind != .same {
+            if i == 0 || rows[i - 1].kind == .same { starts.append(i) }
+        }
+        let allItems = rows.map { DiffDisplayItem.row($0) }
+        let changeOnly = buildChangeOnlyItems(from: rows)
+        let maxN = max(rows.last?.leftNumber ?? 0, rows.last?.rightNumber ?? 0, rows.count)
+        let numWidth = CGFloat(String(maxN).count) * 7.5 + 12
+
+        return DiffContent(
+            leftTitle: leftTitle,
+            rightTitle: rightTitle,
+            rows: rows,
+            allItems: allItems,
+            changeOnlyItems: changeOnly,
+            changeStarts: starts,
+            addedCount: stats.added,
+            removedCount: stats.removed,
+            numberWidth: numWidth,
+            note: rows.isEmpty ? L10n.t("（空文件）", "(Empty file)") : nil,
+            encoding: b.encoding == "UTF-8" ? a.encoding : b.encoding
+        )
     }
 
-    static func actionLabel(_ a: String) -> String {
+    nonisolated private static func buildChangeOnlyItems(from rows: [DiffRow]) -> [DiffDisplayItem] {
+        guard !rows.isEmpty else { return [] }
+        let ctx = 3
+        var keep = [Bool](repeating: false, count: rows.count)
+        for (i, r) in rows.enumerated() where r.kind != .same {
+            for k in max(0, i - ctx)...min(rows.count - 1, i + ctx) { keep[k] = true }
+        }
+        var res: [DiffDisplayItem] = []
+        var i = 0
+        while i < rows.count {
+            if keep[i] { res.append(.row(rows[i])); i += 1; continue }
+            let s = i
+            while i < rows.count && !keep[i] { i += 1 }
+            res.append(.fold(start: s, count: i - s))
+        }
+        return res
+    }
+
+    nonisolated static func actionLabel(_ a: String) -> String {
         switch a {
         case "A": return L10n.t("新增", "Added")
         case "D": return L10n.t("删除", "Deleted")
@@ -141,7 +264,11 @@ struct DiffView: View {
                 if let note = content.note, content.rows.isEmpty || content.isBinary {
                     placeholder(note, icon: content.isBinary ? "doc.zipper" : "doc")
                 } else {
-                    DiffRowsView(rows: content.rows, onlyChanges: onlyChanges, cursor: cursor)
+                    DiffRowsView(
+                        items: onlyChanges ? content.changeOnlyItems : content.allItems,
+                        numberWidth: content.numberWidth,
+                        cursor: cursor
+                    )
                 }
             } else if loading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -151,29 +278,26 @@ struct DiffView: View {
                 placeholder(L("选择一个文件查看差异", "Select a file to view diff"), icon: "doc.text.magnifyingglass")
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if loading && content != nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(8)
+            }
+        }
         .task(id: TaskKey(request: request, token: model.refreshToken, language: model.language)) { await load() }
     }
 
     private struct TaskKey: Hashable { var request: DiffRequest?; var token: Int; var language: AppLanguage }
 
-    private var changeStarts: [Int] {
-        guard let rows = content?.rows else { return [] }
-        var res: [Int] = []
-        for (i, r) in rows.enumerated() where r.kind != .same {
-            if i == 0 || rows[i - 1].kind == .same { res.append(i) }
-        }
-        return res
-    }
-
     private func header(_ c: DiffContent) -> some View {
-        let s = LineDiff.stats(c.rows)
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             Text(c.leftTitle).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "arrow.right").foregroundStyle(.secondary)
             Text(c.rightTitle).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
             if !c.rows.isEmpty {
-                Text("+\(s.added)").foregroundStyle(.green).monospacedDigit()
-                Text("-\(s.removed)").foregroundStyle(.red).monospacedDigit()
+                Text("+\(c.addedCount)").foregroundStyle(.green).monospacedDigit()
+                Text("-\(c.removedCount)").foregroundStyle(.red).monospacedDigit()
                 if !c.encoding.isEmpty && c.encoding != "UTF-8" {
                     Text(c.encoding).font(.caption).padding(.horizontal, 4).background(.quaternary, in: Capsule())
                 }
@@ -183,7 +307,7 @@ struct DiffView: View {
                     Button { jump(1) } label: { Image(systemName: "chevron.down") }.help(L("下一处差异", "Next Change"))
                 }
                 .frame(width: 64)
-                .disabled(changeStarts.isEmpty)
+                .disabled(c.changeStarts.isEmpty)
             }
         }
         .font(.callout)
@@ -191,7 +315,7 @@ struct DiffView: View {
     }
 
     private func jump(_ d: Int) {
-        let starts = changeStarts
+        let starts = content?.changeStarts ?? []
         guard !starts.isEmpty else { return }
         if d > 0 { cursor = starts.first { $0 > cursor } ?? starts[0] }
         else { cursor = starts.last { $0 < cursor } ?? starts[starts.count - 1] }
@@ -208,14 +332,35 @@ struct DiffView: View {
 
     private func load() async {
         cursor = -1
-        guard let request else { content = nil; error = nil; return }
+        guard let request else {
+            content = nil
+            error = nil
+            loading = false
+            return
+        }
+        let client = model.client
+        let lang = model.language
+        let token = model.refreshToken
+        let cacheKey = DiffCache.shared.makeKey(request: request, language: lang, token: token)
+        if let cached = DiffCache.shared.get(cacheKey) {
+            content = cached
+            error = nil
+            loading = false
+            return
+        }
         loading = true
         defer { loading = false }
         do {
-            let c = try await DiffLoader.load(request, client: model.client)
+            // 真正脱离 @MainActor 在后台执行 svn cat、读盘与行级 diff 计算
+            let c = try await Task.detached(priority: .userInitiated) {
+                try await DiffLoader.load(request, client: client)
+            }.value
             if Task.isCancelled { return }
+            DiffCache.shared.set(c, for: cacheKey)
             content = c
             error = nil
+        } catch is CancellationError {
+            return
         } catch {
             if Task.isCancelled { return }
             content = nil
@@ -225,43 +370,9 @@ struct DiffView: View {
 }
 
 struct DiffRowsView: View {
-    let rows: [DiffRow]
-    let onlyChanges: Bool
+    let items: [DiffDisplayItem]
+    let numberWidth: CGFloat
     let cursor: Int
-
-    private enum Item: Identifiable {
-        case row(DiffRow)
-        case fold(start: Int, count: Int)
-        var id: Int {
-            switch self {
-            case .row(let r): return r.id
-            case .fold(let s, _): return -1 - s
-            }
-        }
-    }
-
-    private var items: [Item] {
-        guard onlyChanges else { return rows.map { .row($0) } }
-        let ctx = 3
-        var keep = [Bool](repeating: false, count: rows.count)
-        for (i, r) in rows.enumerated() where r.kind != .same {
-            for k in max(0, i - ctx)...min(rows.count - 1, i + ctx) { keep[k] = true }
-        }
-        var res: [Item] = []
-        var i = 0
-        while i < rows.count {
-            if keep[i] { res.append(.row(rows[i])); i += 1; continue }
-            let s = i
-            while i < rows.count && !keep[i] { i += 1 }
-            res.append(.fold(start: s, count: i - s))
-        }
-        return res
-    }
-
-    private var numberWidth: CGFloat {
-        let maxN = max(rows.last?.leftNumber ?? 0, rows.last?.rightNumber ?? 0, rows.count)
-        return CGFloat(String(maxN).count) * 7.5 + 12
-    }
 
     var body: some View {
         ScrollViewReader { proxy in

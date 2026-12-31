@@ -20,16 +20,11 @@ struct ChangesView: View {
         wc.visibleEntries.filter(\.isIgnoredOnCommit)
     }
 
-    private var activeEntry: StatusEntry? {
-        guard wc.selection.count == 1, let path = wc.selection.first else { return nil }
-        return wc.entries.first { $0.path == path }
-    }
-
     var body: some View {
         HSplitView {
             leftPane
                 .frame(minWidth: 360, idealWidth: 440)
-            DiffView(request: activeEntry.map { .working($0) })
+            WorkingCopyDiffPane(wc: wc)
                 .frame(minWidth: 420)
         }
         .sheet(item: $conflictEntry) { entry in
@@ -46,7 +41,7 @@ struct ChangesView: View {
             }
             .frame(minHeight: 200)
 
-            commitBox
+            WorkingCopyCommitBox(wc: wc)
                 .frame(minHeight: 150, idealHeight: 185, maxHeight: 320)
         }
     }
@@ -114,6 +109,9 @@ struct ChangesView: View {
 
     @ViewBuilder
     private var fileList: some View {
+        let visible = wc.visibleEntries
+        let regular = visible.filter { !$0.isIgnoredOnCommit }
+        let ignored = visible.filter(\.isIgnoredOnCommit)
         if let err = wc.loadError {
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
@@ -122,7 +120,7 @@ struct ChangesView: View {
             }
             .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if wc.visibleEntries.isEmpty {
+        } else if visible.isEmpty {
             VStack(spacing: 8) {
                 Image(systemName: "checkmark.seal").font(.system(size: 32)).foregroundStyle(.green)
                 Text(L("工作副本很干净，没有本地改动", "Working copy is clean")).foregroundStyle(.secondary)
@@ -136,7 +134,7 @@ struct ChangesView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             List(selection: $wc.selection) {
-                if regularEntries.isEmpty && !ignoredOnCommitEntries.isEmpty {
+                if regular.isEmpty && !ignored.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.seal").foregroundStyle(.green)
                         Text(L("没有待提交的本地改动", "No pending local changes to commit"))
@@ -146,14 +144,14 @@ struct ChangesView: View {
                     .padding(.vertical, 6)
                 }
 
-                ForEach(regularEntries) { entry in
+                ForEach(regular) { entry in
                     entryRow(entry)
                 }
 
-                if !ignoredOnCommitEntries.isEmpty {
+                if !ignored.isEmpty {
                     Section {
                         if showIgnoreOnCommit {
-                            ForEach(ignoredOnCommitEntries) { entry in
+                            ForEach(ignored) { entry in
                                 entryRow(entry)
                             }
                         }
@@ -169,8 +167,8 @@ struct ChangesView: View {
                                     .frame(width: 10)
                                 Image(systemName: "eye.slash")
                                     .font(.caption2)
-                                Text(L("提交时忽略 (ignore-on-commit) · \(ignoredOnCommitEntries.count) 项",
-                                       "Ignore on Commit (ignore-on-commit) · \(ignoredOnCommitEntries.count)"))
+                                Text(L("提交时忽略 (ignore-on-commit) · \(ignored.count) 项",
+                                       "Ignore on Commit (ignore-on-commit) · \(ignored.count)"))
                                     .font(.caption.weight(.medium))
                                 Spacer()
                             }
@@ -186,6 +184,7 @@ struct ChangesView: View {
             .contextMenu(forSelectionType: String.self) { paths in
                 contextMenu(for: paths)
             } primaryAction: { paths in
+                // 使用 macOS List 原生双击 primaryAction，避免行内 .onTapGesture(count: 2) 造成单击 300–500ms 延迟
                 if paths.count == 1, let p = paths.first,
                    let e = wc.entries.first(where: { $0.path == p }), e.isConflicted {
                     conflictEntry = e
@@ -203,54 +202,6 @@ struct ChangesView: View {
             }
         ))
         .tag(entry.path)
-        .onTapGesture(count: 2) {
-            if entry.isConflicted {
-                conflictEntry = entry
-            } else {
-                wc.selection = [entry.path]
-            }
-        }
-    }
-
-    private var commitBox: some View {
-        let checkedCount = wc.entries.filter { wc.checked.contains($0.path) && $0.effective != .normal }.count
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(L("提交说明", "Commit Message")).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if !model.messageHistory.isEmpty {
-                    Menu(L("历史说明", "Recent Messages")) {
-                        ForEach(model.messageHistory.prefix(15), id: \.self) { m in
-                            Button(Fmt.firstLine(m)) { wc.message = m }
-                        }
-                    }
-                    .menuStyle(.borderlessButton)
-                    .font(.caption)
-                }
-            }
-
-            TextEditor(text: $wc.message)
-                .font(.system(size: 12.5))
-                .scrollContentBackground(.hidden)
-                .padding(4)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
-
-            HStack {
-                Toggle(L("保持锁", "Keep Locks"), isOn: $wc.keepLocks)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                Spacer()
-                Text(L("已勾选 \(checkedCount) 项", "\(checkedCount) checked")).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                Button(L("提交", "Commit")) {
-                    Task { await wc.commit(ops) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(checkedCount == 0 || ops.isBusy)
-                .keyboardShortcut(.return, modifiers: .command)
-            }
-        }
-        .padding(10)
     }
 
     /// 解析右键菜单的操作目标：
@@ -506,6 +457,66 @@ struct ChangesView: View {
                 await wc.reload(ops)
             }
         }
+    }
+}
+
+private struct WorkingCopyDiffPane: View {
+    let wc: WorkingCopyModel
+
+    private var activeEntry: StatusEntry? {
+        guard wc.selection.count == 1, let path = wc.selection.first else { return nil }
+        return wc.entries.first { $0.path == path }
+    }
+
+    var body: some View {
+        DiffView(request: activeEntry.map { .working($0) })
+    }
+}
+
+private struct WorkingCopyCommitBox: View {
+    @Bindable var wc: WorkingCopyModel
+    @Environment(AppModel.self) private var model
+    @Environment(OperationController.self) private var ops
+
+    var body: some View {
+        let checkedCount = wc.entries.filter { wc.checked.contains($0.path) && $0.effective != .normal }.count
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(L("提交说明", "Commit Message")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if !model.messageHistory.isEmpty {
+                    Menu(L("历史说明", "Recent Messages")) {
+                        ForEach(model.messageHistory.prefix(15), id: \.self) { m in
+                            Button(Fmt.firstLine(m)) { wc.message = m }
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .font(.caption)
+                }
+            }
+
+            TextEditor(text: $wc.message)
+                .font(.system(size: 12.5))
+                .scrollContentBackground(.hidden)
+                .padding(4)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+
+            HStack {
+                Toggle(L("保持锁", "Keep Locks"), isOn: $wc.keepLocks)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                Spacer()
+                Text(L("已勾选 \(checkedCount) 项", "\(checkedCount) checked")).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Button(L("提交", "Commit")) {
+                    Task { await wc.commit(ops) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(checkedCount == 0 || ops.isBusy)
+                .keyboardShortcut(.return, modifiers: .command)
+            }
+        }
+        .padding(10)
     }
 }
 
