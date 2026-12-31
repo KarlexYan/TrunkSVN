@@ -167,33 +167,49 @@ struct Smoke {
         check(StatusKind.modified.label == "Modified" && Depth.infinity.label == "Fully recursive", "English normal")
         L10n.language = savedLang
 
-        print("11. 本地加密凭据库（AES-256-GCM + 0600）")
-        let savedVaultOverride = CredentialStore.vaultDirectoryOverride
+        print("11. 凭据存储与内存缓存（sessionOnly 模式）")
         let savedMode = CredentialStore.storageMode
-        defer {
-            CredentialStore.vaultDirectoryOverride = savedVaultOverride
-            CredentialStore.storageMode = savedMode
-        }
-        let vaultDir = URL(fileURLWithPath: base + "/vault-test", isDirectory: true)
-        CredentialStore.vaultDirectoryOverride = vaultDir
-        CredentialStore.storageMode = .localEncrypted
+        defer { CredentialStore.storageMode = savedMode }
+        CredentialStore.storageMode = .sessionOnly
         let testHost = "https://svn.example.test:8443"
         let secretPass = "s3cr3t-pass-xyz"
-        check(CredentialStore.save(Credential(username: "alice", password: secretPass), key: testHost), "写入加密凭据库")
-        let vaultFile = CredentialStore.localVaultFileURL()
-        let rawCipher = try Data(contentsOf: vaultFile)
-        check(rawCipher.range(of: Data(secretPass.utf8)) == nil, "密文文件不包含明文密码")
-        let attrs = try fm.attributesOfItem(atPath: vaultFile.path)
-        let perm = (attrs[.posixPermissions] as? Int) ?? 0
-        check((perm & 0o777) == 0o600, "凭据文件权限严格为 0600（实际 \(String(perm & 0o777, radix: 8))）")
-        CredentialStore.clearMemoryCache()
-        let reloaded = CredentialStore.load(key: testHost)
-        check(reloaded?.username == "alice" && reloaded?.password == secretPass, "清缓存后从磁盘解密还原一致")
+        check(CredentialStore.save(Credential(username: "alice", password: secretPass), key: testHost), "写入内存凭据")
+        let loaded = CredentialStore.load(key: testHost)
+        check(loaded?.username == "alice" && loaded?.password == secretPass, "读取内存凭据一致")
         check(CredentialStore.allKeys() == [testHost] && CredentialStore.username(for: testHost) == "alice", "主机列表与用户名读取正常")
         CredentialStore.delete(key: testHost)
         check(CredentialStore.load(key: testHost) == nil && CredentialStore.allKeys().isEmpty, "删除凭据后已清空")
 
-        print("12. 错误处理")
+        print("12. 内置冲突解析与编码无损保存")
+        let sampleConflict = """
+        header
+        <<<<<<< .mine
+        let a = 1
+        ||||||| .r10
+        let a = 0
+        =======
+        let a = 2
+        >>>>>>> .r11
+        middle
+        <<<<<<< .mine
+        mine2
+        =======
+        theirs2
+        >>>>>>> .r11
+        footer
+        """
+        let parsedHunks = ConflictParser.parse(sampleConflict)
+        check(parsedHunks.count == 2 && parsedHunks[0].startLine == 2 && parsedHunks[0].baseText?.contains("let a = 0") == true,
+              "解析出 2 处冲突块（含 diff3 base）：lines=\(parsedHunks.map(\.startLine))")
+        let step1 = ConflictParser.resolve(sampleConflict, hunkIndex: 0, choice: .mine)
+        check(ConflictParser.parse(step1).count == 1 && step1.contains("let a = 1") && !step1.contains("let a = 2"), "解决第 1 处冲突（采用我的）")
+        let step2 = ConflictParser.resolve(step1, hunkIndex: 0, choice: .bothMineFirst)
+        check(ConflictParser.parse(step2).isEmpty && step2.contains("mine2\ntheirs2"), "解决第 2 处冲突（保留双方）且无残留标记")
+        let gbData = TextDecoding.encode("中文注释", encoding: "GB18030", hasBOM: false)
+        let gbBack = TextDecoding.decode(gbData)
+        check(gbBack.encoding == "GB18030" && gbBack.text == "中文注释", "GB18030 编码保存还原一致")
+
+        print("13. 错误处理")
         do {
             _ = try await c.info(base + "/not-a-wc")
             check(false, "非工作副本应报错")

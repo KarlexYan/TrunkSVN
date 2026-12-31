@@ -124,6 +124,7 @@ struct MenuBarView: View {
     @Environment(AppModel.self) private var model
     @Environment(WorkspaceMonitor.self) private var monitor
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     @State private var updatingID: UUID?
 
     var body: some View {
@@ -198,7 +199,7 @@ struct MenuBarView: View {
 
             HStack {
                 Button(L("打开主窗口", "Open Main Window")) { activateMainWindow() }
-                SettingsLink { Text(L("设置…", "Settings…")) }
+                Button(L("设置…", "Settings…")) { openSettingsWindow() }
                 Spacer()
                 Button(L("退出", "Quit")) { NSApp.terminate(nil) }
             }
@@ -214,6 +215,18 @@ struct MenuBarView: View {
     private func activateMainWindow() {
         WindowRouter.shared.openMain = { openWindow(id: "main") }
         WindowRouter.shared.showMainWindow()
+    }
+
+    private func openSettingsWindow() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        openSettings()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            NSApp.activate(ignoringOtherApps: true)
+            for w in NSApp.windows where w.identifier?.rawValue.contains("Settings") == true {
+                w.makeKeyAndOrderFront(nil)
+            }
+        }
     }
 
     private func quickUpdate(_ ref: WorkingCopyRef) {

@@ -736,7 +736,7 @@ private struct PropertiesSheet: View {
     }
 }
 
-// MARK: - 冲突可视化解决对话框
+// MARK: - 冲突可视化解决对话框（内置代码编辑器 + 逐块合并 + 外部编辑器）
 
 struct ConflictSheet: View {
     let wc: WorkingCopyModel
@@ -745,107 +745,373 @@ struct ConflictSheet: View {
     @Environment(OperationController.self) private var ops
     @Environment(\.dismiss) private var dismiss
 
-    enum CompareMode: String, CaseIterable {
-        case mineVsTheirs, baseVsMine, baseVsTheirs, working
-        @MainActor var title: String {
-            switch self {
-            case .mineVsTheirs: return L("我的 vs 他人", "Mine vs Theirs")
-            case .baseVsMine: return L("基础 vs 我的", "Base vs Mine")
-            case .baseVsTheirs: return L("基础 vs 他人", "Base vs Theirs")
-            case .working: return L("当前冲突文件（含标记）", "Working File (with markers)")
-            }
-        }
+    enum ViewMode: String, Hashable {
+        case editor
+        case hunks
+        case mineVsTheirs
+        case baseVsMine
+        case baseVsTheirs
+        case baseVsWorking
     }
 
     @State private var files: ConflictFiles?
-    @State private var compareMode: CompareMode = .mineVsTheirs
-    @State private var workingText = ""
+    @State private var mode: ViewMode = .editor
+    @State private var editorText = ""
+    @State private var savedText = ""
+    @State private var fileEncoding = "UTF-8"
+    @State private var fileHasBOM = false
+    @State private var isBinaryFile = false
+    @State private var fileExists = true
+    @State private var isDirectory = false
+    @State private var wrapLines = false
+    @State private var jumpToken = 0
+    @State private var jumpRange: NSRange?
+    @State private var currentHunkCursor = 0
+    @State private var saveNotice: String?
+
+    private var hunks: [ConflictHunk] { ConflictParser.parse(editorText) }
+    private var hasUnsavedChanges: Bool { editorText != savedText }
+    private var canEditLocally: Bool { fileExists && !isDirectory && !isBinaryFile }
+
+    private var availableModes: [ViewMode] {
+        if entry.treeConflicted {
+            return canEditLocally ? [.editor, .baseVsWorking] : [.baseVsWorking]
+        }
+        var modes: [ViewMode] = []
+        if canEditLocally {
+            modes.append(.editor)
+            modes.append(.hunks)
+        }
+        if files?.mine != nil && files?.theirs != nil { modes.append(.mineVsTheirs) }
+        if files?.base != nil && files?.mine != nil { modes.append(.baseVsMine) }
+        if files?.base != nil && files?.theirs != nil { modes.append(.baseVsTheirs) }
+        if modes.isEmpty { modes.append(.editor) }
+        return modes
+    }
+
+    private func modeTitle(_ m: ViewMode) -> String {
+        switch m {
+        case .editor: return L("内置编辑器", "Built-in Editor")
+        case .hunks:
+            let n = hunks.count
+            return n > 0 ? L("逐块合并 (\(n))", "Hunks (\(n))") : L("逐块合并", "Hunks")
+        case .mineVsTheirs: return L("我的 vs 他人", "Mine vs Theirs")
+        case .baseVsMine: return L("基础 vs 我的", "Base vs Mine")
+        case .baseVsTheirs: return L("基础 vs 他人", "Base vs Theirs")
+        case .baseVsWorking: return L("BASE vs 本地", "BASE vs Local")
+        }
+    }
 
     private var diffReq: DiffRequest? {
-        guard let f = files else { return nil }
-        switch compareMode {
+        switch mode {
         case .mineVsTheirs:
-            guard let m = f.mine, let t = f.theirs else { return nil }
+            guard let f = files, let m = f.mine, let t = f.theirs else { return nil }
             return .files(left: m, leftTitle: L("我的版本 (.mine)", "Mine (.mine)"), right: t, rightTitle: L("他人版本 (theirs)", "Theirs"))
         case .baseVsMine:
-            guard let b = f.base, let m = f.mine else { return nil }
+            guard let f = files, let b = f.base, let m = f.mine else { return nil }
             return .files(left: b, leftTitle: L("共同基础 (base)", "Base"), right: m, rightTitle: L("我的版本 (.mine)", "Mine (.mine)"))
         case .baseVsTheirs:
-            guard let b = f.base, let t = f.theirs else { return nil }
+            guard let f = files, let b = f.base, let t = f.theirs else { return nil }
             return .files(left: b, leftTitle: L("共同基础 (base)", "Base"), right: t, rightTitle: L("他人版本 (theirs)", "Theirs"))
-        case .working:
+        case .baseVsWorking:
+            return .working(entry)
+        case .editor, .hunks:
             return nil
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.title2)
-                VStack(alignment: .leading) {
-                    Text(L("解决冲突 — \(entry.relativePath)", "Resolve Conflict — \(entry.relativePath)")).font(.headline)
-                    Text(entry.treeConflicted
-                         ? L("树冲突（目录结构或删除/移动冲突）", "Tree conflict (directory structure or delete/move conflict)")
-                         : L("文本内容冲突", "Text content conflict"))
-                        .font(.caption).foregroundStyle(.secondary)
+            headerBar
+
+            if entry.treeConflicted {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle.fill").foregroundStyle(.orange)
+                    Text(L("树冲突由一方修改、另一方删除或移动同一路径引起。你可以直接在下方内置编辑器或外部编辑器中核对/修改本地文件，满意后点击「标记为已解决」。",
+                           "Tree conflicts happen when one side edits while the other deletes or moves a path. Inspect or edit the local file below, then click \"Mark Resolved\"."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Button(L("用外部编辑器打开手动编辑", "Open in External Editor")) { Shell.open(entry.path) }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
             }
 
-            if !entry.treeConflicted {
-                Picker("", selection: $compareMode) {
-                    ForEach(CompareMode.allCases, id: \.self) { Text($0.title) }
+            if availableModes.count > 1 {
+                Picker("", selection: $mode) {
+                    ForEach(availableModes, id: \.self) { m in
+                        Text(modeTitle(m)).tag(m)
+                    }
                 }
                 .pickerStyle(.segmented)
-
-                if compareMode == .working {
-                    ScrollView {
-                        Text(workingText)
-                            .font(.system(size: 12, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8)
-                    }
-                    .background(Color(nsColor: .textBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
-                } else {
-                    DiffView(request: diffReq)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
-                }
-            } else {
-                Text(L("树冲突通常由一方修改、另一方删除/移动同一路径引起。检查本地文件是否符合预期后，点击「标记为已解决」即可。",
-                       "Tree conflicts occur when one side modifies while the other deletes or moves a path. Inspect the local files and click \"Mark Resolved\" when ready."))
-                    .padding()
-                    .frame(maxWidth: .infinity, minHeight: 160)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
             }
 
-            HStack(spacing: 8) {
-                Button(L("使用我的版本", "Use Mine")) { resolve(.mineFull) }
-                    .disabled(entry.treeConflicted)
-                Button(L("使用他人版本", "Use Theirs")) { resolve(.theirsFull) }
-                    .disabled(entry.treeConflicted)
-                Button(L("还原到基础版本", "Use Base")) { resolve(.base) }
-                    .disabled(entry.treeConflicted)
-                Spacer()
-                Button(L("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(L("标记为已解决 (使用当前文件)", "Mark Resolved (Working)")) { resolve(.working) }
-                    .buttonStyle(.borderedProminent)
-            }
+            mainContentArea
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+
+            footerBar
         }
         .padding(16)
-        .frame(minWidth: 840, minHeight: 560)
+        .frame(minWidth: 960, minHeight: 640)
         .task {
             if let info = await ops.fetch({ try await $0.info(entry.path) }) {
                 files = info.conflictFiles
             }
-            if let data = try? Data(contentsOf: URL(fileURLWithPath: entry.path)) {
-                workingText = TextDecoding.decode(data).text
+            loadFromDisk(force: true)
+            if !entry.treeConflicted && !canEditLocally && availableModes.contains(.mineVsTheirs) {
+                mode = .mineVsTheirs
+            } else if !canEditLocally && availableModes.contains(.baseVsWorking) {
+                mode = .baseVsWorking
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // 外部编辑器改完切回 TrunkSVN 时，若内置编辑器无未保存改动则自动同步磁盘内容
+            if !hasUnsavedChanges {
+                loadFromDisk(force: false)
+            }
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.title2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("解决冲突 — \(entry.relativePath)", "Resolve Conflict — \(entry.relativePath)"))
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack(spacing: 8) {
+                    Text(entry.treeConflicted
+                         ? L("树冲突（目录结构或删除/移动冲突）", "Tree conflict (directory structure or delete/move conflict)")
+                         : L("文本内容冲突", "Text content conflict"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    if canEditLocally {
+                        Text(fileEncoding)
+                            .font(.caption2)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(.quaternary, in: Capsule())
+                        if hasUnsavedChanges {
+                            Text(L("● 未保存", "● Unsaved"))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.orange)
+                        } else if let saveNotice {
+                            Text(saveNotice)
+                                .font(.caption2)
+                                .foregroundStyle(.green)
+                        }
+                    }
+                }
+            }
+            Spacer()
+            if canEditLocally {
+                Button {
+                    loadFromDisk(force: true)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .controlSize(.small)
+                .help(L("从磁盘重新加载（适用于外部编辑器修改后）", "Reload from Disk (after external editing)"))
+
+                Button {
+                    saveToDisk()
+                } label: {
+                    Label(L("保存", "Save"), systemImage: "square.and.arrow.down")
+                }
+                .controlSize(.small)
+                .keyboardShortcut("s", modifiers: .command)
+                .disabled(!hasUnsavedChanges)
+            }
+            if fileExists {
+                ExternalEditorMenuButton(filePath: entry.path)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var mainContentArea: some View {
+        switch mode {
+        case .editor:
+            if canEditLocally {
+                VStack(spacing: 0) {
+                    editorToolbar
+                    Divider()
+                    CodeConflictTextView(
+                        text: $editorText,
+                        jumpToken: jumpToken,
+                        jumpRange: jumpRange,
+                        wrapLines: wrapLines
+                    )
+                }
+            } else {
+                nonEditablePlaceholder
+            }
+        case .hunks:
+            ConflictHunkListView(
+                hunks: hunks,
+                onResolveHunk: { idx, choice in
+                    editorText = ConflictParser.resolve(editorText, hunkIndex: idx, choice: choice)
+                },
+                onJumpToHunk: { hunk in
+                    mode = .editor
+                    jumpTo(hunk)
+                }
+            )
+        case .mineVsTheirs, .baseVsMine, .baseVsTheirs, .baseVsWorking:
+            DiffView(request: diffReq)
+        }
+    }
+
+    private var editorToolbar: some View {
+        HStack(spacing: 8) {
+            if hunks.isEmpty {
+                Label(L("无冲突标记", "No conflict markers"), systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            } else {
+                Label(L("剩余 \(hunks.count) 处冲突标记", "\(hunks.count) conflict marker(s)"), systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.orange)
+
+                Button {
+                    jumpNextHunk()
+                } label: {
+                    Label(L("定位下一处", "Next Conflict"), systemImage: "arrow.down.to.line")
+                }
+                .controlSize(.mini)
+
+                Divider().frame(height: 14)
+
+                Button(L("全部采用我的", "All Mine")) {
+                    editorText = ConflictParser.resolveAll(editorText, choice: .mine)
+                }
+                .controlSize(.mini)
+                Button(L("全部采用他人", "All Theirs")) {
+                    editorText = ConflictParser.resolveAll(editorText, choice: .theirs)
+                }
+                .controlSize(.mini)
+            }
+
+            Spacer()
+
+            Toggle(L("自动换行", "Wrap"), isOn: $wrapLines)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .font(.caption)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private var nonEditablePlaceholder: some View {
+        VStack(spacing: 10) {
+            Image(systemName: isDirectory ? "folder" : (isBinaryFile ? "doc.zipper" : "doc.questionmark"))
+                .font(.system(size: 34))
+                .foregroundStyle(.tertiary)
+            Text(
+                !fileExists
+                    ? L("本地文件已不存在（可能已被删除或移动）。确认符合预期后可直接点击「标记为已解决」。",
+                        "Local file no longer exists (possibly deleted or moved). Click \"Mark Resolved\" when ready.")
+                    : (isDirectory
+                        ? L("冲突目标是一个目录，请在 Finder 中核对目录内容后点击「标记为已解决」。",
+                            "Conflict target is a directory. Inspect it in Finder and click \"Mark Resolved\".")
+                        : L("该文件为二进制文件，无法在内置文本编辑器中编辑，请用外部应用打开处理。",
+                            "Binary file cannot be edited in the built-in text editor. Open it with an external app."))
+            )
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 460)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 8) {
+            if !entry.treeConflicted {
+                Button(L("使用我的版本", "Use Mine")) { resolve(.mineFull) }
+                Button(L("使用他人版本", "Use Theirs")) { resolve(.theirsFull) }
+                Button(L("还原到基础版本", "Use Base")) { resolve(.base) }
+            }
+            Spacer()
+            Button(L("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+            Button(hasUnsavedChanges
+                   ? L("保存并标记为已解决", "Save & Mark Resolved")
+                   : L("标记为已解决 (使用当前文件)", "Mark Resolved (Working)")) {
+                resolveWorking()
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private func loadFromDisk(force: Bool) {
+        let fm = FileManager.default
+        var isDirObj: ObjCBool = false
+        guard fm.fileExists(atPath: entry.path, isDirectory: &isDirObj) else {
+            fileExists = false
+            isDirectory = false
+            return
+        }
+        fileExists = true
+        isDirectory = isDirObj.boolValue
+        guard !isDirectory else { return }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: entry.path)) else { return }
+        let decoded = TextDecoding.decode(data)
+        isBinaryFile = decoded.isBinary
+        fileEncoding = decoded.encoding
+        fileHasBOM = decoded.hasBOM
+        if !decoded.isBinary && (force || decoded.text != savedText) {
+            editorText = decoded.text
+            savedText = decoded.text
+        }
+    }
+
+    @discardableResult
+    private func saveToDisk() -> Bool {
+        guard canEditLocally else { return true }
+        let data = TextDecoding.encode(editorText, encoding: fileEncoding, hasBOM: fileHasBOM)
+        do {
+            try data.write(to: URL(fileURLWithPath: entry.path), options: .atomic)
+            savedText = editorText
+            saveNotice = L("✓ 已保存", "✓ Saved")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                saveNotice = nil
+            }
+            return true
+        } catch {
+            ops.errorMessage = L("保存文件失败：\(error.localizedDescription)", "Failed to save file: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func jumpNextHunk() {
+        let list = hunks
+        guard !list.isEmpty else { return }
+        let idx = currentHunkCursor % list.count
+        currentHunkCursor = (idx + 1) % list.count
+        jumpTo(list[idx])
+    }
+
+    private func jumpTo(_ hunk: ConflictHunk) {
+        jumpRange = hunk.nsRange
+        jumpToken += 1
+    }
+
+    private func resolveWorking() {
+        if canEditLocally && !hunks.isEmpty {
+            let ok = AuthPrompter.confirm(
+                L("文件中仍存在 \(hunks.count) 处冲突标记", "\(hunks.count) Conflict Marker(s) Remaining"),
+                L("检测到未清理的 <<<<<<< / ======= / >>>>>>> 冲突标记。确定仍要直接标记为已解决吗？",
+                  "Unresolved <<<<<<< / ======= / >>>>>>> markers are still in the file. Mark resolved anyway?"),
+                ok: L("仍然标记为已解决", "Mark Resolved Anyway"),
+                destructive: true
+            )
+            guard ok else { return }
+        }
+        if hasUnsavedChanges && !saveToDisk() { return }
+        resolve(.working)
     }
 
     private func resolve(_ choice: ConflictChoice) {

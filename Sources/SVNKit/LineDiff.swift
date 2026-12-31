@@ -6,18 +6,45 @@ public enum TextDecoding {
         public var text: String
         public var isBinary: Bool
         public var encoding: String
+        public var hasBOM: Bool
+
+        public init(text: String, isBinary: Bool, encoding: String, hasBOM: Bool = false) {
+            self.text = text
+            self.isBinary = isBinary
+            self.encoding = encoding
+            self.hasBOM = hasBOM
+        }
     }
 
     public static func decode(_ data: Data) -> Decoded {
         if data.prefix(8000).contains(0) {
-            return Decoded(text: "", isBinary: true, encoding: "binary")
+            return Decoded(text: "", isBinary: true, encoding: "binary", hasBOM: false)
         }
         var d = data
-        if d.starts(with: [0xEF, 0xBB, 0xBF]) { d = d.dropFirst(3) }
-        if let s = String(data: d, encoding: .utf8) { return Decoded(text: s, isBinary: false, encoding: "UTF-8") }
+        let bom = d.starts(with: [0xEF, 0xBB, 0xBF])
+        if bom { d = d.dropFirst(3) }
+        if let s = String(data: d, encoding: .utf8) {
+            return Decoded(text: s, isBinary: false, encoding: "UTF-8", hasBOM: bom)
+        }
         let gb = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-        if let s = String(data: d, encoding: gb) { return Decoded(text: s, isBinary: false, encoding: "GB18030") }
-        return Decoded(text: String(decoding: d, as: UTF8.self), isBinary: false, encoding: "Latin-1")
+        if let s = String(data: d, encoding: gb) {
+            return Decoded(text: s, isBinary: false, encoding: "GB18030", hasBOM: false)
+        }
+        return Decoded(text: String(decoding: d, as: UTF8.self), isBinary: false, encoding: "Latin-1", hasBOM: false)
+    }
+
+    /// 按原始编码写回文本（尽量保留 UTF-8 BOM / GB18030，避免保存时破坏编码）
+    public static func encode(_ text: String, encoding: String, hasBOM: Bool = false) -> Data {
+        if encoding == "GB18030" {
+            let gb = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+            if let data = text.data(using: gb) { return data }
+        }
+        var out = Data()
+        if hasBOM && encoding == "UTF-8" {
+            out.append(contentsOf: [0xEF, 0xBB, 0xBF])
+        }
+        out.append(Data(text.utf8))
+        return out
     }
 }
 

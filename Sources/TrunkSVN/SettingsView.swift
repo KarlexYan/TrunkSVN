@@ -8,8 +8,11 @@ struct SettingsView: View {
 
     @State private var svnVersion: String = ""
     @State private var keys: [String] = []
-    @State private var legacyKeychainCount: Int = 0
     @State private var finderExtStatus: (installed: Bool, enabled: Bool) = (false, false)
+    @State private var signStatus: LocalCodeSigner.Status?
+    @State private var signingInProgress = false
+    @State private var signingProgressText = ""
+    @State private var signingError: String?
 
     var body: some View {
         TabView {
@@ -20,11 +23,12 @@ struct SettingsView: View {
                 .tabItem { Label(L("账号与凭据", "Credentials"), systemImage: "key.fill") }
         }
         .padding(16)
-        .frame(width: 560, height: 550)
+        .frame(width: 580, height: 590)
         .task {
             await checkVersion()
             refreshCredentials()
             finderExtStatus = FinderBridge.extensionStatus()
+            signStatus = await LocalCodeSigner.inspect()
         }
     }
 
@@ -45,6 +49,28 @@ struct SettingsView: View {
                 }
                 .onChange(of: model.language) { _, _ in
                     model.bumpRefresh()
+                }
+
+                Toggle(L("在顶部状态栏显示监控图标", "Show monitor icon in menu bar"),
+                       isOn: Bindable(model).showMenuBarIcon)
+            }
+
+            Section(L("外部编辑器", "External Editor")) {
+                HStack {
+                    LabeledContent(L("默认外部编辑器", "Default External Editor")) {
+                        Text(model.preferredEditorPath.isEmpty
+                             ? L("系统默认应用", "System Default App")
+                             : URL(fileURLWithPath: model.preferredEditorPath).deletingPathExtension().lastPathComponent)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(L("选择应用…", "Choose…")) {
+                        if let picked = Shell.chooseApplication(title: L("选择外部代码编辑器", "Choose External Code Editor")) {
+                            model.preferredEditorPath = picked
+                        }
+                    }
+                    if !model.preferredEditorPath.isEmpty {
+                        Button(L("重置", "Reset")) { model.preferredEditorPath = "" }
+                    }
                 }
             }
 
@@ -132,6 +158,10 @@ struct SettingsView: View {
 
     private var credentialsTab: some View {
         VStack(alignment: .leading, spacing: 10) {
+            signingStatusCard
+
+            Divider()
+
             Toggle(L("登录 SVN 仓库时默认记住账号密码", "Remember SVN credentials by default"),
                    isOn: Bindable(model).savePasswords)
 
@@ -150,31 +180,13 @@ struct SettingsView: View {
                 }
             }
 
-            Text(model.credentialStorageMode == .localEncrypted
-                 ? L("采用 AES-256-GCM 加密保存在仅当前用户可读（0600）的本地凭据库中，版本升级与后台更新检查不会反复弹出 macOS 钥匙串密码框。",
-                     "Encrypted with AES-256-GCM in an owner-only (0600) local vault. Upgrades and background checks never trigger macOS Keychain prompts.")
-                 : L("保存在 macOS 登录钥匙串中。注意：未经过 Apple 开发者证书签名的版本每次升级后，系统钥匙串都会重新请求输入开机密码授权。",
-                     "Stored in macOS Login Keychain. Note: ad-hoc signed builds will prompt for your macOS Keychain password again after every upgrade."))
+            Text(model.credentialStorageMode == .keychain
+                 ? L("密码由 macOS 系统登录钥匙串安全托管（磁盘不落明文、不存额外密钥文件），进程内已缓存避免单次会话重复读取。配合上方「一键配置本机签名」后，版本升级不再反复弹窗。",
+                     "Credentials are secured by macOS Login Keychain and cached in memory per session. Enable Local Code Signing above so upgrades keep Keychain trust without repeated prompts.")
+                 : L("密码仅在当前运行期间保存在内存中，退出 TrunkSVN 即彻底清除，不写入硬盘也不触碰系统钥匙串。",
+                     "Credentials live only in memory for this session and are wiped on quit. Nothing is written to disk or Keychain."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-
-            if model.credentialStorageMode == .localEncrypted && legacyKeychainCount > 0 {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle").foregroundStyle(.blue)
-                    Text(L("检测到旧版 macOS 钥匙串中仍有 \(legacyKeychainCount) 条历史记录（已不再读取，不会再弹窗）",
-                           "\(legacyKeychainCount) legacy macOS Keychain item(s) found (no longer read, won't prompt)"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button(L("清理旧记录", "Clean Up")) {
-                        CredentialStore.clearLegacyKeychainItems()
-                        refreshCredentials()
-                    }
-                    .controlSize(.small)
-                }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-            }
 
             Text(L("已保存的仓库凭据（按协议 + 主机区分）：", "Saved repository credentials (keyed by scheme + host):"))
                 .font(.caption).foregroundStyle(.secondary)
@@ -217,11 +229,113 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private var signingStatusCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if let s = signStatus {
+                    Circle()
+                        .fill(s.hasStableSignature ? Color.green : (s.needsUpgradeResign ? Color.orange : Color.secondary))
+                        .frame(width: 8, height: 8)
+                    Text(signingHeadline(s))
+                        .font(.callout.weight(.medium))
+                } else {
+                    ProgressView().controlSize(.mini)
+                    Text(L("正在检测应用代码签名状态…", "Checking code signing status…"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if signingInProgress {
+                    ProgressView().controlSize(.small)
+                } else if let s = signStatus, !s.hasStableSignature, s.isBundledApp {
+                    Button(s.needsUpgradeResign
+                           ? L("沿用本机证书重签并重启", "Re-sign & Relaunch")
+                           : L("一键配置本机签名…", "Set Up Local Signing…")) {
+                        runLocalSigning()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!s.isBundleWritable)
+                }
+            }
+
+            if signingInProgress && !signingProgressText.isEmpty {
+                Text(signingProgressText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if let err = signingError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+            } else if let s = signStatus {
+                Text(signingDetail(s))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func signingHeadline(_ s: LocalCodeSigner.Status) -> String {
+        if s.hasStableSignature, let auth = s.currentAuthority {
+            return L("固定代码签名已启用（\(auth)）", "Stable Code Signing Active (\(auth))")
+        }
+        if !s.isBundledApp {
+            return L("开发调试运行模式（未打包 .app）", "Running Outside .app Bundle")
+        }
+        if s.needsUpgradeResign {
+            return L("检测到已升级新版本，可一键沿用本机证书重签", "New Version Detected — Ready to Re-sign")
+        }
+        return L("当前为临时签名（升级版本后会重复弹钥匙串授权）", "Ad-hoc Signed (Keychain Prompts After Updates)")
+    }
+
+    private func signingDetail(_ s: LocalCodeSigner.Status) -> String {
+        if s.hasStableSignature {
+            return L("macOS 登录钥匙串可稳定识别 TrunkSVN 身份；首次授权「始终允许」后，后续升级沿用此证书即可免弹窗。",
+                     "macOS Keychain recognizes TrunkSVN consistently. After granting \"Always Allow\" once, future re-signed upgrades keep Keychain trust.")
+        }
+        if !s.isBundledApp {
+            return L("请使用打包后的 TrunkSVN.app 运行后再配置本机代码签名。",
+                     "Launch the packaged TrunkSVN.app bundle to configure local code signing.")
+        }
+        if !s.isBundleWritable {
+            return L("当前应用位于只读位置，请先把 TrunkSVN.app 拖到「应用程序」文件夹后再重新打开配置。",
+                     "App bundle is in a read-only location. Move TrunkSVN.app to /Applications first.")
+        }
+        if s.needsUpgradeResign {
+            return L("本机钥匙串已存在「\(LocalCodeSigner.certName)」证书。点击右侧按钮 1 秒重签并重启，即可无缝复用已保存的钥匙串密码。",
+                     "Local certificate \"\(LocalCodeSigner.certName)\" is already installed. Click Re-sign & Relaunch to reuse Keychain items seamlessly.")
+        }
+        return L("自动生成 10 年期本机专属代码签名证书并重签 TrunkSVN.app（无需 Xcode，全程约 2 秒；仅首次需一次 Touch ID / 开机密码确认信任）。",
+                 "Generates a 10-year local code-signing certificate and re-signs TrunkSVN.app (no Xcode required; one macOS trust prompt on first setup).")
+    }
+
+    private func runLocalSigning() {
+        signingError = nil
+        signingInProgress = true
+        signingProgressText = L("正在准备本机签名…", "Preparing local signing…")
+        Task {
+            do {
+                try await LocalCodeSigner.setupAndSignCurrentApp { step in
+                    Task { @MainActor in signingProgressText = step }
+                }
+                signingInProgress = false
+                LocalCodeSigner.relaunchCurrentApp()
+            } catch {
+                signingInProgress = false
+                signingProgressText = ""
+                signingError = error.localizedDescription
+                signStatus = await LocalCodeSigner.inspect()
+            }
+        }
+    }
+
     private func refreshCredentials() {
         keys = CredentialStore.allKeys()
-        legacyKeychainCount = model.credentialStorageMode == .localEncrypted
-            ? CredentialStore.legacyKeychainKeys().count
-            : 0
     }
 
     private func checkVersion() async {

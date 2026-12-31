@@ -12,6 +12,9 @@ struct ContentView: View {
     @State private var dropTargeted = false
     @State private var svnVersionText: String?
     @State private var finderEnabled = false
+    @State private var showUpgradeResignBanner = false
+    @State private var resigningUpgrade = false
+    @State private var resignBannerError: String?
 
     var body: some View {
         NavigationSplitView {
@@ -24,6 +27,12 @@ struct ContentView: View {
             FinderBridge.shared.openLogHandler = { target in openWindow(value: target) }
             FinderBridge.shared.openCheckoutHandler = { showCheckout = true }
             refreshEnvironmentStatus()
+            Task {
+                let s = await LocalCodeSigner.inspect()
+                if s.needsUpgradeResign && s.isBundleWritable {
+                    showUpgradeResignBanner = true
+                }
+            }
         }
         .sheet(isPresented: $showCheckout) {
             CheckoutSheet()
@@ -180,19 +189,65 @@ struct ContentView: View {
 
     @ViewBuilder
     private var detail: some View {
-        switch model.selection {
-        case .workingCopy(let id):
-            if let ref = model.workingCopy(id) {
-                WorkingCopyView(ref: ref)
-                    .id(id)
-            } else {
-                welcomeView
+        VStack(spacing: 0) {
+            if showUpgradeResignBanner {
+                upgradeResignBanner
+                Divider()
             }
-        case .repoBrowser(let url):
-            RepoBrowserView(initialURL: url)
-        case nil:
-            welcomeView
+            Group {
+                switch model.selection {
+                case .workingCopy(let id):
+                    if let ref = model.workingCopy(id) {
+                        WorkingCopyView(ref: ref)
+                            .id(id)
+                    } else {
+                        welcomeView
+                    }
+                case .repoBrowser(let url):
+                    RepoBrowserView(initialURL: url)
+                case nil:
+                    welcomeView
+                }
+            }
         }
+    }
+
+    private var upgradeResignBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.seal.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(L("检测到已升级新版本，点此沿用本机证书重签即可无缝复用钥匙串密码",
+                       "New version detected — re-sign with your local certificate to reuse Keychain credentials seamlessly"))
+                    .font(.callout)
+                if let err = resignBannerError {
+                    Text(err).font(.caption).foregroundStyle(.red)
+                }
+            }
+            Spacer()
+            if resigningUpgrade {
+                ProgressView().controlSize(.small)
+            } else {
+                Button(L("沿用签名并重启", "Re-sign & Relaunch")) {
+                    resigningUpgrade = true
+                    resignBannerError = nil
+                    Task {
+                        do {
+                            try await LocalCodeSigner.setupAndSignCurrentApp()
+                            LocalCodeSigner.relaunchCurrentApp()
+                        } catch {
+                            resigningUpgrade = false
+                            resignBannerError = error.localizedDescription
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Button(L("稍后", "Later")) { showUpgradeResignBanner = false }
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(.orange.opacity(0.10))
     }
 
     // MARK: - 欢迎页（macOS 26/27 Liquid Glass 视觉层次）

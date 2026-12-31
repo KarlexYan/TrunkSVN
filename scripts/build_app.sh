@@ -8,7 +8,14 @@ VERSION="0.3.3-alpha"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 ICONSET="$DIST/AppIcon.iconset"
-SIGN_ID="${SIGN_IDENTITY:--}"
+LOCAL_CERT_NAME="TrunkSVN Local Sign"
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+    SIGN_ID="$SIGN_IDENTITY"
+else
+    # 若本机钥匙串已配置 "TrunkSVN Local Sign" 固定代码签名证书，自动优先沿用，避免每次编译都弹出钥匙串授权框
+    LOCAL_HASH="$(security find-identity -v -p codesigning 2>/dev/null | awk -v name="\"$LOCAL_CERT_NAME\"" '$0 ~ name { print $2; exit }')"
+    SIGN_ID="${LOCAL_HASH:--}"
+fi
 
 cd "$ROOT"
 
@@ -325,10 +332,14 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 
 echo "==> 5. 由内向外签名 ($SIGN_ID)..."
-codesign --force --sign "$SIGN_ID" \
+SIGN_TS_FLAGS=()
+if [ "$SIGN_ID" != "-" ]; then
+    SIGN_TS_FLAGS=(--timestamp=none)
+fi
+codesign --force --sign "$SIGN_ID" "${SIGN_TS_FLAGS[@]}" \
     --entitlements "$ROOT/Sources/TrunkSVNFinderSync/TrunkSVNFinderSync.entitlements" \
     "$EXT_APP"
-codesign --force --sign "$SIGN_ID" "$APP"
+codesign --force --sign "$SIGN_ID" "${SIGN_TS_FLAGS[@]}" "$APP"
 codesign --verify --deep --strict "$APP"
 
 echo "✅ 打包完成：$APP"

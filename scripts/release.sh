@@ -48,7 +48,9 @@ fi
 swift run SVNKitSmoke
 
 echo "==> 3. 编译并打包 TrunkSVN.app..."
-./scripts/build_app.sh
+# 公开分发的 Release zip 默认用干净临时签名（除非显式配置 RELEASE_SIGN_IDENTITY 为正式 Developer ID），
+# 避免把开发机个人本地证书塞进发给其他用户的压缩包
+SIGN_IDENTITY="${RELEASE_SIGN_IDENTITY:--}" ./scripts/build_app.sh
 
 ZIP_NAME="TrunkSVN-${TAG}-macOS-arm64.zip"
 ZIP_PATH="dist/${ZIP_NAME}"
@@ -56,6 +58,16 @@ rm -f "$ZIP_PATH"
 ditto -c -k --sequesterRsrc --keepParent dist/TrunkSVN.app "$ZIP_PATH"
 SHA256="$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')"
 echo "   ZIP: $ZIP_PATH (SHA-256: $SHA256)"
+
+# 打包完分发 zip 后，若本机存在固定自签名证书，自动为本机 dist/TrunkSVN.app 恢复固定签名
+LOCAL_HASH="$(security find-identity -v -p codesigning 2>/dev/null | awk '$0 ~ /"TrunkSVN Local Sign"/ { print $2; exit }')"
+if [ -n "$LOCAL_HASH" ]; then
+    echo "   为本机 dist/TrunkSVN.app 恢复固定签名 ($LOCAL_HASH)..."
+    codesign --force --sign "$LOCAL_HASH" --timestamp=none \
+        --entitlements "$ROOT/Sources/TrunkSVNFinderSync/TrunkSVNFinderSync.entitlements" \
+        dist/TrunkSVN.app/Contents/PlugIns/TrunkSVNFinderSync.appex
+    codesign --force --sign "$LOCAL_HASH" --timestamp=none dist/TrunkSVN.app
+fi
 
 echo "==> 4. 提交版本变更并推送 tag $TAG ..."
 if ! git diff --quiet scripts/build_app.sh; then

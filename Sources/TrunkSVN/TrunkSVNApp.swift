@@ -130,7 +130,7 @@ struct TrunkSVNApp: App {
         }
         .defaultSize(width: 1020, height: 660)
 
-        MenuBarExtra {
+        MenuBarExtra(isInserted: Bindable(model).showMenuBarIcon) {
             MenuBarView()
                 .environment(model)
                 .environment(monitor)

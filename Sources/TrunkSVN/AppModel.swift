@@ -2,6 +2,7 @@ import AppKit
 import Observation
 import SVNKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct WorkingCopyRef: Codable, Hashable, Identifiable {
     var id = UUID()
@@ -96,10 +97,14 @@ final class AppModel {
             CredentialStore.storageMode = credentialStorageMode
         }
     }
+    /// 用户偏好的外部编辑器 .app 路径（空字符串表示使用系统默认应用）
+    var preferredEditorPath: String { didSet { defaults.set(preferredEditorPath, forKey: "preferredEditorPath") } }
     var showUnversioned: Bool { didSet { defaults.set(showUnversioned, forKey: "showUnversioned") } }
     /// 后台静默检查远程更新间隔（分钟），0 表示关闭
     var monitorIntervalMinutes: Int { didSet { defaults.set(monitorIntervalMinutes, forKey: "monitorIntervalMinutes") } }
     var notifyOnRemoteChanges: Bool { didSet { defaults.set(notifyOnRemoteChanges, forKey: "notifyOnRemoteChanges") } }
+    /// 是否在顶部系统状态栏显示 TrunkSVN 图标
+    var showMenuBarIcon: Bool { didSet { defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon") } }
     var workingCopies: [WorkingCopyRef] {
         didSet {
             persist(workingCopies, "workingCopies")
@@ -123,9 +128,11 @@ final class AppModel {
         logPageSize = defaults.object(forKey: "logPageSize") as? Int ?? 100
         savePasswords = defaults.object(forKey: "savePasswords") as? Bool ?? true
         credentialStorageMode = CredentialStore.storageMode
+        preferredEditorPath = defaults.string(forKey: "preferredEditorPath") ?? ""
         showUnversioned = defaults.object(forKey: "showUnversioned") as? Bool ?? true
         monitorIntervalMinutes = defaults.object(forKey: "monitorIntervalMinutes") as? Int ?? 10
         notifyOnRemoteChanges = defaults.object(forKey: "notifyOnRemoteChanges") as? Bool ?? true
+        showMenuBarIcon = defaults.object(forKey: "showMenuBarIcon") as? Bool ?? true
         workingCopies = (defaults.data(forKey: "workingCopies"))
             .flatMap { try? JSONDecoder().decode([WorkingCopyRef].self, from: $0) } ?? []
         repoURLs = defaults.stringArray(forKey: "repoURLs") ?? []
@@ -210,8 +217,8 @@ enum AuthPrompter {
         user.stringValue = lastUser ?? CredentialStore.username(for: key) ?? NSUserName()
         let pass = NSSecureTextField(frame: NSRect(x: 0, y: 28, width: 280, height: 24))
         pass.placeholderString = L("密码", "Password")
-        let saveTitle = CredentialStore.storageMode == .localEncrypted
-            ? L("记住密码（本地加密保存）", "Remember password (encrypted locally)")
+        let saveTitle = CredentialStore.storageMode == .sessionOnly
+            ? L("本次运行记住密码（退出即清除）", "Remember for this session only")
             : L("保存到钥匙串", "Save to Keychain")
         let save = NSButton(checkboxWithTitle: saveTitle, target: nil, action: nil)
         save.frame = NSRect(x: 0, y: 0, width: 280, height: 20)
@@ -289,6 +296,54 @@ enum Shell {
 
     static func open(_ path: String) {
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    /// 用指定外部编辑器（.app 路径）打开文件；appPath 为空时使用系统默认应用
+    static func open(_ path: String, withApplication appPath: String?) {
+        let fileURL = URL(fileURLWithPath: path)
+        if let appPath, !appPath.isEmpty, FileManager.default.fileExists(atPath: appPath) {
+            let appURL = URL(fileURLWithPath: appPath)
+            NSWorkspace.shared.open([fileURL], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(fileURL)
+        }
+    }
+
+    /// 扫描本机常见已安装的代码编辑器
+    static func installedEditors() -> [(name: String, path: String)] {
+        let candidates: [(String, [String])] = [
+            ("IntelliJ IDEA", ["/Applications/IntelliJ IDEA.app", "/Applications/IntelliJ IDEA Ultimate.app", "/Applications/IntelliJ IDEA CE.app", NSHomeDirectory() + "/Applications/IntelliJ IDEA.app"]),
+            ("Visual Studio Code", ["/Applications/Visual Studio Code.app", NSHomeDirectory() + "/Applications/Visual Studio Code.app"]),
+            ("Cursor", ["/Applications/Cursor.app", NSHomeDirectory() + "/Applications/Cursor.app"]),
+            ("Xcode", ["/Applications/Xcode.app"]),
+            ("Sublime Text", ["/Applications/Sublime Text.app"]),
+            ("WebStorm", ["/Applications/WebStorm.app", NSHomeDirectory() + "/Applications/WebStorm.app"]),
+            ("PyCharm", ["/Applications/PyCharm.app", NSHomeDirectory() + "/Applications/PyCharm.app"]),
+            ("GoLand", ["/Applications/GoLand.app", NSHomeDirectory() + "/Applications/GoLand.app"]),
+            ("Zed", ["/Applications/Zed.app"]),
+            ("Trae", ["/Applications/Trae.app"]),
+            ("TextEdit", ["/System/Applications/TextEdit.app"]),
+        ]
+        var found: [(String, String)] = []
+        let fm = FileManager.default
+        for (name, paths) in candidates {
+            if let hit = paths.first(where: { fm.fileExists(atPath: $0) }) {
+                found.append((name, hit))
+            }
+        }
+        return found
+    }
+
+    @MainActor
+    static func chooseApplication(title: String) -> String? {
+        let p = NSOpenPanel()
+        p.title = title
+        p.canChooseFiles = true
+        p.canChooseDirectories = false
+        p.allowsMultipleSelection = false
+        p.directoryURL = URL(fileURLWithPath: "/Applications")
+        p.allowedContentTypes = [.applicationBundle]
+        return p.runModal() == .OK ? p.url?.path : nil
     }
 
     static func copy(_ s: String) {
