@@ -221,8 +221,8 @@ struct ContentView: View {
                         }
                     }
 
-                    Text(L("轻量原生 macOS SVN 客户端 · 参考 TortoiseSVN 工作流",
-                           "Lightweight native macOS SVN client inspired by TortoiseSVN"))
+                    Text(L("轻量原生 macOS SVN 客户端",
+                           "Lightweight native macOS SVN client"))
                         .font(.body)
                         .foregroundStyle(.secondary)
                 }

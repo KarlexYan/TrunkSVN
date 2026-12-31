@@ -18,7 +18,7 @@ REPO="TrunkSVN"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-PREV_TAG="$(git tag --sort=-creatordate | head -n 1 || true)"
+PREV_TAG="$(git tag --sort=-v:refname | head -n 1 || true)"
 
 echo "==> 1. 更新版本号为 $VERSION ..."
 python3 - "$VERSION" <<'PY'
