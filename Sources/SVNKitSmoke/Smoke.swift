@@ -253,7 +253,34 @@ struct Smoke {
               && radar.safeFileUpdatePaths == ["/wc/src/NewHelper.java"],
               "冲突雷达准确分离高危冲突与安全更新，且排除冲突祖先目录")
 
-        print("14. 错误处理")
+        print("14. 语义化版本比较与提交前防呆安检 (Pre-Commit Guard)")
+        check(AppVersion.isNewer("v0.5.0-alpha", than: "0.4.0-alpha"), "0.5.0-alpha > 0.4.0-alpha")
+        check(AppVersion.isNewer("0.5.0-beta", than: "0.5.0-alpha"), "beta > alpha")
+        check(AppVersion.isNewer("0.5.0", than: "0.5.0-rc1"), "正式版 > rc")
+        check(!AppVersion.isNewer("0.4.0-alpha", than: "0.4.0-alpha"), "同版本不误报更新")
+
+        let guardDir = base + "/guard-test"
+        try fm.createDirectory(atPath: guardDir, withIntermediateDirectories: true)
+        let fKey = guardDir + "/auth.key"
+        let fEnvExample = guardDir + "/.env.example"
+        let fJava = guardDir + "/Demo.java"
+        try "secret".write(toFile: fKey, atomically: true, encoding: .utf8)
+        try "API_URL=https://example.com\n".write(toFile: fEnvExample, atomically: true, encoding: .utf8)
+        try "class Demo {\n<<<<<<< .mine\nSystem.out.println(\"hi\");\n=======\nint x = 1;\n>>>>>>> .r9\n}\n"
+            .write(toFile: fJava, atomically: true, encoding: .utf8)
+
+        let guardEntries = [
+            StatusEntry(path: fKey, relativePath: "auth.key", item: .modified),
+            StatusEntry(path: fEnvExample, relativePath: ".env.example", item: .added),
+            StatusEntry(path: fJava, relativePath: "Demo.java", item: .modified),
+        ]
+        let foundIssues = PreCommitGuard.scan(entries: guardEntries, config: PreCommitGuardConfig())
+        check(foundIssues.contains { $0.relativePath == "auth.key" && $0.severity == .high }, "拦截敏感密钥文件 auth.key")
+        check(!foundIssues.contains { $0.relativePath == ".env.example" }, "不误报模板文件 .env.example")
+        check(foundIssues.contains { if case .conflictMarkers = $0.kind { return true }; return false }, "拦截残留冲突标记")
+        check(foundIssues.contains { if case .debugStatements = $0.kind { return true }; return false }, "提示调试打印语句 System.out.println")
+
+        print("15. 错误处理")
         do {
             _ = try await c.info(base + "/not-a-wc")
             check(false, "非工作副本应报错")

@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var showUpgradeResignBanner = false
     @State private var resigningUpgrade = false
     @State private var resignBannerError: String?
+    private let updater = UpdateManager.shared
 
     var body: some View {
         NavigationSplitView {
@@ -35,6 +36,7 @@ struct ContentView: View {
                     showUpgradeResignBanner = true
                 }
             }
+            updater.checkInBackgroundIfDue()
             if !model.hasCompletedOnboarding {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     if !model.hasCompletedOnboarding {
@@ -45,6 +47,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showCheckout) {
             CheckoutSheet()
+        }
+        .sheet(isPresented: Bindable(updater).showUpdateSheet) {
+            UpdateAvailableSheet()
         }
         .sheet(isPresented: $showOnboarding, onDismiss: {
             model.hasCompletedOnboarding = true
@@ -242,6 +247,10 @@ struct ContentView: View {
                 upgradeResignBanner
                 Divider()
             }
+            if updater.shouldShowBanner, let rel = updater.availableRelease {
+                updateAvailableBanner(rel)
+                Divider()
+            }
             Group {
                 switch model.selection {
                 case .workingCopy(let id):
@@ -296,6 +305,31 @@ struct ContentView: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(.orange.opacity(0.10))
+    }
+
+    private func updateAvailableBanner(_ release: GitHubReleaseInfo) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.blue)
+            Text(L("发现 TrunkSVN 新版本 v\(release.version)（当前 v\(updater.currentVersion)）",
+                   "TrunkSVN v\(release.version) is available (current: v\(updater.currentVersion))"))
+                .font(.callout)
+            Spacer()
+            Button(L("查看更新…", "View Update…")) {
+                updater.showUpdateSheet = true
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            Button(L("跳过此版本", "Skip")) {
+                updater.skipAvailableRelease()
+            }
+            .controlSize(.small)
+            Button(L("稍后", "Later")) {
+                updater.bannerDismissed = true
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(.blue.opacity(0.09))
     }
 
     // MARK: - 欢迎页（macOS 26/27 Liquid Glass 视觉层次）

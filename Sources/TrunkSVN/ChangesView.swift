@@ -581,12 +581,29 @@ private struct WorkingCopyCommitBox: View {
     @Bindable var wc: WorkingCopyModel
     @Environment(AppModel.self) private var model
     @Environment(OperationController.self) private var ops
+    @State private var scanningGuard = false
+    @State private var guardIssues: [PreCommitIssue] = []
+    @State private var showGuardSheet = false
+
+    private let quickPrefixes = ["feat:", "fix:", "refactor:", "docs:", "chore:"]
 
     var body: some View {
-        let checkedCount = wc.entries.filter { wc.checked.contains($0.path) && $0.effective != .normal }.count
+        let picked = wc.entries.filter { wc.checked.contains($0.path) && $0.effective != .normal }
+        let checkedCount = picked.count
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 6) {
                 Text(L("提交说明", "Commit Message")).font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    ForEach(quickPrefixes, id: \.self) { prefix in
+                        Button(prefix) { applyPrefix(prefix) }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .padding(.horizontal, 5).padding(.vertical, 1.5)
+                            .background(Color.secondary.opacity(0.13), in: Capsule())
+                            .foregroundStyle(.secondary)
+                            .help(L("快速插入前缀 \(prefix)", "Insert prefix \(prefix)"))
+                    }
+                }
                 Spacer()
                 if !model.messageHistory.isEmpty {
                     Menu(L("历史说明", "Recent Messages")) {
@@ -611,16 +628,75 @@ private struct WorkingCopyCommitBox: View {
                     .toggleStyle(.checkbox)
                     .font(.caption)
                 Spacer()
+                if scanningGuard {
+                    ProgressView().controlSize(.mini)
+                }
                 Text(L("已勾选 \(checkedCount) 项", "\(checkedCount) checked")).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 Button(L("提交", "Commit")) {
-                    Task { await wc.commit(ops) }
+                    Task { await triggerCommitWithGuard(picked: picked) }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(checkedCount == 0 || ops.isBusy)
+                .disabled(checkedCount == 0 || ops.isBusy || scanningGuard)
                 .keyboardShortcut(.return, modifiers: .command)
             }
         }
         .padding(10)
+        .sheet(isPresented: $showGuardSheet) {
+            PreCommitGuardSheet(
+                issues: guardIssues,
+                totalCheckedCount: checkedCount,
+                onUncheckRiskyAndReturn: { riskyPaths in
+                    for p in riskyPaths { wc.checked.remove(p) }
+                },
+                onSkipRiskyAndCommit: { riskyPaths in
+                    for p in riskyPaths { wc.checked.remove(p) }
+                    Task { await wc.commit(ops) }
+                },
+                onForceCommit: {
+                    Task { await wc.commit(ops) }
+                },
+                onMoveToIgnoreOnCommit: { path in
+                    Task {
+                        if await ops.quick({ try await $0.changelistAdd(StatusEntry.ignoreOnCommitChangelist, paths: [path]) }) {
+                            wc.checked.remove(path)
+                            await wc.reload(ops)
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    private func applyPrefix(_ prefix: String) {
+        let trimmed = wc.message.trimmingCharacters(in: .whitespaces)
+        for p in quickPrefixes {
+            if trimmed.hasPrefix(p) {
+                let rest = String(trimmed.dropFirst(p.count)).trimmingCharacters(in: .whitespaces)
+                wc.message = rest.isEmpty ? "\(prefix) " : "\(prefix) \(rest)"
+                return
+            }
+        }
+        wc.message = trimmed.isEmpty ? "\(prefix) " : "\(prefix) \(wc.message)"
+    }
+
+    private func triggerCommitWithGuard(picked: [StatusEntry]) async {
+        guard !picked.isEmpty else { return }
+        let cfg = model.preCommitGuardConfig
+        guard cfg.enabled else {
+            _ = await wc.commit(ops)
+            return
+        }
+        scanningGuard = true
+        let found = await Task.detached(priority: .userInitiated) {
+            PreCommitGuard.scan(entries: picked, config: cfg)
+        }.value
+        scanningGuard = false
+        if found.isEmpty {
+            _ = await wc.commit(ops)
+        } else {
+            guardIssues = found
+            showGuardSheet = true
+        }
     }
 }
 

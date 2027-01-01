@@ -67,7 +67,7 @@ struct HelpView: View {
             case .statusBadges:
                 return "状态 图标 角标 颜色 红点 蓝标 黄三角 322 incoming 冲突雷达 雷达 radar modified added deleted conflicted unversioned missing ignored locked"
             case .commitAndIgnore:
-                return "提交 commit 还原 revert 删除 delete 保留本地 忽略 ignore svn:ignore ignore-on-commit changelist auth.key application.properties 批量 勾选 树形 目录树 tree diff 词级 空白 横向滚动 换行"
+                return "提交 commit 防呆 安检 guard 前缀 feat fix 大文件 密钥 调试 console.log println 还原 revert 删除 delete 保留本地 忽略 ignore svn:ignore ignore-on-commit changelist auth.key application.properties 批量 勾选 树形 目录树 tree diff 词级 空白 横向滚动 换行"
             case .conflicts:
                 return "冲突 conflict 雷达 radar 更新前预览 仅拉取安全项 合并 merge 编辑器 逐块 mine theirs base 标记 乱码 gbk gb18030 utf-8 树冲突 tree conflict 外部编辑器 vscode idea"
             case .branchAndMerge:
@@ -77,7 +77,7 @@ struct HelpView: View {
             case .maintenanceAndAuth:
                 return "清理 cleanup 锁 lock steal break 重定位 relocate 换ip tls 1.0 1.1 ssl 证书 certificate 钥匙串 keychain 弹窗 本机签名 codesign"
             case .shortcutsAndFinder:
-                return "快捷键 shortcut finder 访达 扩展 extension 右键菜单 状态栏 menubar 外观 主题 语言"
+                return "快捷键 shortcut 更新 新版本 github 检查更新 update finder 访达 扩展 extension 右键菜单 状态栏 menubar 外观 主题 语言"
             }
         }
     }
@@ -271,7 +271,8 @@ struct HelpView: View {
                 bullet(L("平铺 / 压缩目录树切换：点击过滤栏右侧的视图切换按钮，可把超长公共路径（如 server/src/main/java/.../util）自动折叠成单层目录节点；每个目录自带三态勾选框（全选 / 半选 / 不选），且支持直接右键文件夹批量还原、更新或忽略。", "Flat / Compact Tree toggle: collapse single-child directory chains automatically, use tri-state folder checkboxes, and right-click any folder for batch revert, update, or ignore."))
                 bullet(L("词级 Diff 高亮与视图选项：修改行会以深红/深绿精准标出真正改动的词块；顶部可随时勾选「仅差异」「忽略空白」（屏蔽纯缩进格式化噪音）或「换行」（关掉换行时行号固定不动、两栏联动横向滚动）。", "Word-level Diff: changed tokens are highlighted inline; toggle Changes Only, Ignore WS (skip indentation noise), or Wrap (unwrapped mode locks line numbers with synchronized horizontal scrolling)."))
                 bullet(L("勾选提交与批量右键：只需提交部分文件时只勾目标项即可；勾选多个文件后右键任意已勾选行（或空白处），菜单自动标注件数并批量生效。", "Partial commit & batch context menu: check only what you want to commit; right-clicking any checked row applies actions across all checked items with counts shown."))
-                bullet(L("历史提交说明：提交框右上角「历史说明」会记住最近 25 条提交文案，同类改动一键复用。", "Commit history: reuse your last 25 commit messages from the dropdown above the message box."))
+                bullet(L("历史提交说明与快捷前缀：提交框上方提供 feat: / fix: / refactor: / docs: / chore: 快捷前缀胶囊，右上角「历史说明」自动记住最近 25 条提交文案。", "Quick prefixes & history: use feat:/fix:/refactor:/docs:/chore: chips or reuse your last 25 commit messages."))
+                bullet(L("提交前防呆安检 (Pre-Commit Guard)：点「提交」前自动毫秒级检查勾选文件，拦截残留冲突标记（<<<<<<<）、疑似密钥/本地私有配置（.env / *.key / local.properties）、超大文件及调试打印语句；发现风险时可一键移入 ignore-on-commit 或跳过风险项仅提交安全文件（可在设置 → 通用中按项开关）。", "Pre-Commit Guard: scans checked files before committing to catch leftover conflict markers, secrets/local configs, oversized files, and debug statements — with one-click skip or ignore-on-commit."))
             }
 
             HelpCard(title: L("两种「忽略」千万别搞混！", "Two Ways to Ignore Files — Crucial Difference")) {
@@ -426,6 +427,7 @@ struct HelpView: View {
                 bullet(L("启用 Finder 扩展：在「设置 → 通用 → Finder 扩展」点「一键启用扩展」，或前往 macOS 系统设置 → 通用 → 登录项与扩展 → 文件提供程序/访达扩展 勾选 TrunkSVN。", "Enable Finder Extension in Settings → General (or macOS System Settings → Extensions → Finder)."))
                 bullet(L("避免冲突：若之前装过 SnailSVN / Cornerstone 等其他 SVN 访达扩展，建议只保留勾选 TrunkSVN，以免角标互相覆盖。", "Avoid conflicts: disable other SVN Finder extensions (such as SnailSVN) so overlay badges do not clash."))
                 bullet(L("状态栏监控图标开关：如果不想在屏幕顶部菜单栏常驻 TrunkSVN 图标，可在「设置 → 通用」直接关闭「在顶部状态栏显示监控图标」，实时生效。", "Menu Bar toggle: show or hide the top menu bar icon anytime in Settings → General."))
+                bullet(L("软件内自动检查更新：TrunkSVN 会自动检查 GitHub 最新 Release（有新版时在顶部提示并提供一键下载与更新日志），也可随时从菜单栏「TrunkSVN → 检查更新…」或「设置 → 通用 → 软件更新」手动检测。", "In-app GitHub updates: TrunkSVN checks GitHub Releases automatically and also supports manual checks from TrunkSVN → Check for Updates… or Settings → General."))
             }
         }
     }

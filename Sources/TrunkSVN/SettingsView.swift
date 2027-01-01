@@ -152,6 +152,65 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section(L("提交前防呆安检 (Pre-Commit Guard)", "Pre-Commit Guard")) {
+                Toggle(L("提交前自动扫描勾选文件风险", "Scan checked files for risks before committing"),
+                       isOn: Bindable(model).preCommitGuardEnabled)
+
+                if model.preCommitGuardEnabled {
+                    Toggle(L("拦截残留冲突标记（<<<<<<< / ======= / >>>>>>>）", "Block unresolved conflict markers (<<<<<<< / >>>>>>>)"),
+                           isOn: Bindable(model).guardConflictMarkers)
+                    Toggle(L("提醒疑似密钥与本地私有配置（.env / *.key / local.properties 等）", "Warn on secrets & local-only configs (.env, *.key, local.properties)"),
+                           isOn: Bindable(model).guardSensitiveFiles)
+                    HStack {
+                        Toggle(L("提醒超大文件", "Warn on large files"),
+                               isOn: Bindable(model).guardLargeFiles)
+                        Spacer()
+                        Picker("", selection: Bindable(model).guardLargeFileMB) {
+                            Text("5 MB").tag(5)
+                            Text("10 MB").tag(10)
+                            Text("20 MB").tag(20)
+                            Text("50 MB").tag(50)
+                            Text("100 MB").tag(100)
+                        }
+                        .labelsHidden()
+                        .frame(width: 96)
+                        .disabled(!model.guardLargeFiles)
+                    }
+                    Toggle(L("提醒常见调试打印语句（System.out.println / console.log / debugger）", "Warn on debug statements (System.out.println / console.log / debugger)"),
+                           isOn: Bindable(model).guardDebugStatements)
+                }
+            }
+
+            Section(L("软件更新", "Software Updates")) {
+                let updater = UpdateManager.shared
+                LabeledContent(L("当前版本", "Current Version"), value: "v\(updater.currentVersion)")
+                Toggle(L("自动检查 GitHub 新版本更新", "Automatically check GitHub for new releases"),
+                       isOn: Bindable(model).autoCheckUpdates)
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await updater.checkNow(interactive: true) }
+                    } label: {
+                        if updater.checking {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text(L("检查中…", "Checking…"))
+                            }
+                        } else {
+                            Text(L("立即检查更新…", "Check for Updates…"))
+                        }
+                    }
+                    .disabled(updater.checking)
+
+                    if let msg = updater.statusMessage {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
     }

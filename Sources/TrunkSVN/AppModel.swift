@@ -107,6 +107,26 @@ final class AppModel {
     var showMenuBarIcon: Bool { didSet { defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon") } }
     /// 是否已完成首次启动的新手操作指引（false 时首次打开自动弹出，也可随时在「帮助」手动触发）
     var hasCompletedOnboarding: Bool { didSet { defaults.set(hasCompletedOnboarding, forKey: "hasCompletedOnboarding") } }
+    /// 是否自动检查 GitHub 最新版本更新
+    var autoCheckUpdates: Bool { didSet { defaults.set(autoCheckUpdates, forKey: "autoCheckUpdates") } }
+    /// 提交前防呆安检配置
+    var preCommitGuardEnabled: Bool { didSet { defaults.set(preCommitGuardEnabled, forKey: "preCommitGuardEnabled") } }
+    var guardConflictMarkers: Bool { didSet { defaults.set(guardConflictMarkers, forKey: "guardConflictMarkers") } }
+    var guardSensitiveFiles: Bool { didSet { defaults.set(guardSensitiveFiles, forKey: "guardSensitiveFiles") } }
+    var guardLargeFiles: Bool { didSet { defaults.set(guardLargeFiles, forKey: "guardLargeFiles") } }
+    var guardLargeFileMB: Int { didSet { defaults.set(guardLargeFileMB, forKey: "guardLargeFileMB") } }
+    var guardDebugStatements: Bool { didSet { defaults.set(guardDebugStatements, forKey: "guardDebugStatements") } }
+
+    var preCommitGuardConfig: PreCommitGuardConfig {
+        PreCommitGuardConfig(
+            enabled: preCommitGuardEnabled,
+            checkConflictMarkers: guardConflictMarkers,
+            checkSensitiveFiles: guardSensitiveFiles,
+            checkLargeFiles: guardLargeFiles,
+            largeFileThresholdMB: guardLargeFileMB,
+            checkDebugStatements: guardDebugStatements
+        )
+    }
     var workingCopies: [WorkingCopyRef] {
         didSet {
             persist(workingCopies, "workingCopies")
@@ -140,6 +160,13 @@ final class AppModel {
         notifyOnRemoteChanges = defaults.object(forKey: "notifyOnRemoteChanges") as? Bool ?? true
         showMenuBarIcon = defaults.object(forKey: "showMenuBarIcon") as? Bool ?? true
         hasCompletedOnboarding = defaults.bool(forKey: "hasCompletedOnboarding")
+        autoCheckUpdates = defaults.object(forKey: "autoCheckUpdates") as? Bool ?? true
+        preCommitGuardEnabled = defaults.object(forKey: "preCommitGuardEnabled") as? Bool ?? true
+        guardConflictMarkers = defaults.object(forKey: "guardConflictMarkers") as? Bool ?? true
+        guardSensitiveFiles = defaults.object(forKey: "guardSensitiveFiles") as? Bool ?? true
+        guardLargeFiles = defaults.object(forKey: "guardLargeFiles") as? Bool ?? true
+        guardLargeFileMB = defaults.object(forKey: "guardLargeFileMB") as? Int ?? 20
+        guardDebugStatements = defaults.object(forKey: "guardDebugStatements") as? Bool ?? true
         workingCopies = (defaults.data(forKey: "workingCopies"))
             .flatMap { try? JSONDecoder().decode([WorkingCopyRef].self, from: $0) } ?? []
         repoURLs = defaults.stringArray(forKey: "repoURLs") ?? []

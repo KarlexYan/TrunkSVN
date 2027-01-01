@@ -48,6 +48,10 @@ fi
 swift run SVNKitSmoke
 
 echo "==> 3. 编译并打包 TrunkSVN.app..."
+# 打包覆盖 dist/TrunkSVN.app 前先优雅停止本机运行中的旧进程，避免 codesign 遇到 Input/output error
+pkill -x TrunkSVN 2>/dev/null || true
+pkill -x TrunkSVNFinderSync 2>/dev/null || true
+sleep 0.5
 # 公开分发的 Release zip 默认用干净临时签名（除非显式配置 RELEASE_SIGN_IDENTITY 为正式 Developer ID），
 # 避免把开发机个人本地证书塞进发给其他用户的压缩包
 SIGN_IDENTITY="${RELEASE_SIGN_IDENTITY:--}" ./scripts/build_app.sh

@@ -103,6 +103,12 @@ struct TrunkSVNApp: App {
         }
         .defaultSize(width: 1200, height: 760)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button(L("检查更新…", "Check for Updates…")) {
+                    Task { await UpdateManager.shared.checkNow(interactive: true) }
+                }
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button(L("显示主窗口", "Show Main Window")) {
                     WindowRouter.shared.showMainWindow()
@@ -142,6 +148,10 @@ struct TrunkSVNApp: App {
                 }
 
                 Divider()
+
+                Button(L("检查更新…", "Check for Updates…")) {
+                    Task { await UpdateManager.shared.checkNow(interactive: true) }
+                }
 
                 Button(L("访问 GitHub 项目主页…", "Visit GitHub Repository…")) {
                     if let u = URL(string: "https://github.com/KarlexYan/TrunkSVN") {

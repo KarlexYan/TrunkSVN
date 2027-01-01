@@ -22,7 +22,8 @@ A free, lightweight, native macOS Subversion (SVN) client built with SwiftUI —
   - Multi-repo sidebar (drag & drop folders) with zero-latency real-time sync of local change, conflict, and incoming update counts;
   - **Compact Directory Tree & Flat Views**: Toggle between flat and compact tree views that automatically collapse single-child folder chains (e.g. `server/src/main/java/.../util`), complete with tri-state folder checkboxes (checked / mixed / unchecked) and right-click batch actions on entire directories;
   - **Word-Level Side-by-Side Diff**: Inline token highlighting for changed lines, plus toggles for **Changes Only**, **Ignore Whitespace**, and **Line Wrap vs. Synchronized Horizontal Scroll** (with pinned line numbers), backed by off-main-thread precomputation and a 48-entry LRU cache;
-  - Selective commit (auto-add unversioned & auto-delete missing), batch right-click actions across all checked items, commit message history reuse, and live output progress sheet;
+  - Selective commit (auto-add unversioned & auto-delete missing), batch right-click actions across all checked items, quick commit prefix chips (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`), commit message history reuse, and live output progress sheet;
+  - **Pre-Commit Guard**: Automatically scans checked files before committing to catch unresolved conflict markers (`<<<<<<<`), secrets or local-only configs (`.env`, `*.key`, `local.properties`), oversized files (configurable threshold), and debug statements — letting you one-click move configs to `ignore-on-commit` or commit only safe items;
   - **Native `ignore-on-commit` Changelist**: Right-click any versioned local config file (e.g. `auth.key`, `application.properties`) to move it into a collapsible *Ignore on Commit* section — never auto-checked on commit, excluded from sidebar/Finder warning badges, and backed by native `svn changelist` for full interoperability with other SVN clients, IDEs, and the CLI.
 - **Pre-Update Conflict Radar & Built-in Conflict Merge Editor**:
   - **Conflict Radar (Pre-Update Preview)**: Click the blue `↓N` badge in the sidebar or header (or the toolbar antenna icon) to scan incoming remote updates before pulling — likely conflicts where both local and remote changed are pinned in orange, with live **"My Local vs. Remote HEAD"** word-level diffs and one-click **"Pull Safe Items Only"**;
@@ -36,7 +37,7 @@ A free, lightweight, native macOS Subversion (SVN) client built with SwiftUI —
 - **Enterprise Compatibility & Secure Credential Management**:
   - **Legacy HTTPS / TLS 1.0–1.1 Support**: Built-in OpenSSL 3 compatibility config (enabled by default; modern servers still negotiate TLS 1.3 first) to connect smoothly to older corporate VisualSVN / HTTPS servers, plus one-click untrusted/self-signed certificate trust;
   - **macOS Keychain & One-Click Local Code Signing**: Credentials are stored in macOS Login Keychain by default with in-memory session caching (plus a zero-disk *Session Only* mode). For open-source builds without an Apple Developer ID, built-in **One-Click Local Code Signing** creates a 10-year local certificate in your Login Keychain and signs the app without Xcode or CLI commands — eliminating repeated Keychain prompts across upgrades.
-- **Built-in Help Center & Interactive Onboarding**: Launches a 6-step interactive guide on first run covering core SVN concepts, badges, conflict resolution, and common pitfalls — plus a searchable 8-topic Help Center accessible anytime via the Help menu (`⌘?`).
+- **Built-in Help Center, Interactive Onboarding & In-App GitHub Updater**: Launches a 6-step interactive guide on first run, includes a searchable 8-topic Help Center (`⌘?`), and automatically checks GitHub Releases for new versions with release notes and one-click download.
 - **Trilingual UI**: Instant in-app switching between **简体中文**, **繁體中文**, and **English** (or follow macOS system language).
 
 ## Screenshots
@@ -97,6 +98,7 @@ cp -R dist/TrunkSVN.app /Applications/
 - [x] One-click local code signing (persistent Keychain trust without a paid Developer ID)
 - [x] Word-level diff (ignore whitespace & synced h-scroll), compact tree view & pre-update Conflict Radar
 - [x] Built-in searchable Help Center & first-launch interactive onboarding guide
+- [x] Pre-Commit Guard & in-app automatic GitHub Release update checker
 - [ ] Local Stash / Shelf (Git-stash style) and `.patch` / `.diff` export & apply
 - [ ] Line-by-line annotation (`svn blame` heatmap view)
 - [ ] External third-party Diff / Merge tool integration (Beyond Compare, Kaleidoscope, FileMerge)
