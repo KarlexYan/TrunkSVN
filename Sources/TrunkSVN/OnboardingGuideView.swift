@@ -318,8 +318,8 @@ struct OnboardingGuideView: View {
                 icon: "checkmark.circle.fill",
                 color: .indigo,
                 title: L("看懂颜色角标，并且永远不再误提交本机配置", "Read Status Badges & Never Commit Local Configs"),
-                subtitle: L("单击任意文件可秒看左右并排代码差异（Diff）；勾选多个文件后右键支持一键批量还原、更新或忽略。",
-                            "Click any file for instant side-by-side diffs. Check multiple items and right-click for batch revert, update, or ignore.")
+                subtitle: L("单击文件秒看词级高亮 Diff（支持忽略空白与同步横滚）；过滤栏可一键切换「压缩目录树」按文件夹批量勾选。",
+                            "Click any file for word-level diffs (with ignore-whitespace & synced h-scroll), or toggle Compact Tree view for folder-level batch checks.")
             )
 
             // 紧凑图标速查网格
@@ -335,8 +335,8 @@ struct OnboardingGuideView: View {
                         .background(.blue.opacity(0.18), in: Capsule())
                         .foregroundStyle(.blue)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(L("侧边栏蓝色 ↓N 角标", "Blue ↓N Badge in Sidebar")).font(.caption.weight(.semibold))
-                        Text(L("远程有 N 项同事新提交等待你点「更新」", "N incoming remote updates waiting for Update"))
+                        Text(L("侧边栏蓝色 ↓N 角标（点我开雷达）", "Blue ↓N Badge (Click for Radar)")).font(.caption.weight(.semibold))
+                        Text(L("点击可直接打开「冲突雷达」预览远程改动，支持仅拉取安全项", "Click to open Conflict Radar, preview remote diffs, or pull safe items only"))
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                     Spacer()

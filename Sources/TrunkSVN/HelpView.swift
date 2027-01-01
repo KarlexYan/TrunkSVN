@@ -65,15 +65,15 @@ struct HelpView: View {
             case .gettingStarted:
                 return "入门 新手 概念 仓库 工作副本 working copy checkout 检出 export 导出 trunk branches tags 版本号 revision update 更新 commit 提交"
             case .statusBadges:
-                return "状态 图标 角标 颜色 红点 蓝标 黄三角 322 incoming modified added deleted conflicted unversioned missing ignored locked"
+                return "状态 图标 角标 颜色 红点 蓝标 黄三角 322 incoming 冲突雷达 雷达 radar modified added deleted conflicted unversioned missing ignored locked"
             case .commitAndIgnore:
-                return "提交 commit 还原 revert 删除 delete 保留本地 忽略 ignore svn:ignore ignore-on-commit changelist auth.key application.properties 批量 勾选"
+                return "提交 commit 还原 revert 删除 delete 保留本地 忽略 ignore svn:ignore ignore-on-commit changelist auth.key application.properties 批量 勾选 树形 目录树 tree diff 词级 空白 横向滚动 换行"
             case .conflicts:
-                return "冲突 conflict 合并 merge 编辑器 逐块 mine theirs base 标记 乱码 gbk gb18030 utf-8 树冲突 tree conflict 外部编辑器 vscode idea"
+                return "冲突 conflict 雷达 radar 更新前预览 仅拉取安全项 合并 merge 编辑器 逐块 mine theirs base 标记 乱码 gbk gb18030 utf-8 树冲突 tree conflict 外部编辑器 vscode idea"
             case .branchAndMerge:
                 return "分支 branch 标签 tag 切换 switch 合并 merge dry-run 预演 可合并版本 eligible"
             case .advancedTools:
-                return "日志 log 增量包 变更包 补丁 patch zip changelog 仓库浏览器 repo browser 中文 url 对比 compare diff summarize"
+                return "日志 log 增量包 变更包 补丁 patch zip changelog 仓库浏览器 repo browser 收藏 别名 alias 中文 url 对比 compare diff summarize"
             case .maintenanceAndAuth:
                 return "清理 cleanup 锁 lock steal break 重定位 relocate 换ip tls 1.0 1.1 ssl 证书 certificate 钥匙串 keychain 弹窗 本机签名 codesign"
             case .shortcutsAndFinder:
@@ -251,8 +251,8 @@ struct HelpView: View {
                         L("本工作副本中待提交的本地改动项数量（已排除未版本化文件与 ignore-on-commit 忽略项）。",
                           "Number of pending local changes (excludes unversioned and ignore-on-commit items)."))
                 termRow(L("蓝色 ↓数字（如 ↓12）", "Blue ↓ Counter (e.g. ↓12)"),
-                        L("远程仓库上有 N 项待拉取的更新（由后台静默检查或点左下角刷新按钮获取），点「更新」拉平后即清零。",
-                          "N remote updates waiting to be pulled via Update. Clears automatically once updated to HEAD."))
+                        L("远程仓库上有 N 项待拉取的更新（由后台静默检查或点左下角刷新按钮获取）。直接点击这个蓝色徽章即可打开「冲突雷达」提前预览远程改动与预计冲突，点「更新」拉平后即清零。",
+                          "N remote updates waiting to be pulled. Click this blue badge directly to open Conflict Radar and inspect remote changes before updating."))
                 termRow(L("橙色警告三角 ⚠️", "Orange Warning ⚠️"),
                         L("存在未解决的冲突文件，需先处理冲突才能顺利提交。",
                           "Unresolved conflict(s) present; resolve before committing."))
@@ -267,9 +267,10 @@ struct HelpView: View {
 
     private var commitAndIgnoreSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HelpCard(title: L("勾选提交与右键批量操作", "Selective Commit & Batch Right-Click")) {
-                bullet(L("勾选提交：只需要提交部分文件时，只勾想发的那几项即可，不勾的文件会继续留在本地。", "Partial commits: check only the files you want to commit; unchecked changes stay safely on disk."))
-                bullet(L("批量右键：勾选多个文件后，右键其中任意一行（或列表空白处），菜单会自动标注件数（如「还原 (3 项)…」「删除 (3 项)」）并批量生效。", "Batch context menu: when multiple rows are checked, right-clicking any checked row acts on all checked items with counts shown."))
+            HelpCard(title: L("目录树视图、词级 Diff 与右键批量操作", "Tree View, Word-Level Diff & Batch Actions")) {
+                bullet(L("平铺 / 压缩目录树切换：点击过滤栏右侧的视图切换按钮，可把超长公共路径（如 server/src/main/java/.../util）自动折叠成单层目录节点；每个目录自带三态勾选框（全选 / 半选 / 不选），且支持直接右键文件夹批量还原、更新或忽略。", "Flat / Compact Tree toggle: collapse single-child directory chains automatically, use tri-state folder checkboxes, and right-click any folder for batch revert, update, or ignore."))
+                bullet(L("词级 Diff 高亮与视图选项：修改行会以深红/深绿精准标出真正改动的词块；顶部可随时勾选「仅差异」「忽略空白」（屏蔽纯缩进格式化噪音）或「换行」（关掉换行时行号固定不动、两栏联动横向滚动）。", "Word-level Diff: changed tokens are highlighted inline; toggle Changes Only, Ignore WS (skip indentation noise), or Wrap (unwrapped mode locks line numbers with synchronized horizontal scrolling)."))
+                bullet(L("勾选提交与批量右键：只需提交部分文件时只勾目标项即可；勾选多个文件后右键任意已勾选行（或空白处），菜单自动标注件数并批量生效。", "Partial commit & batch context menu: check only what you want to commit; right-clicking any checked row applies actions across all checked items with counts shown."))
                 bullet(L("历史提交说明：提交框右上角「历史说明」会记住最近 25 条提交文案，同类改动一键复用。", "Commit history: reuse your last 25 commit messages from the dropdown above the message box."))
             }
 
@@ -296,6 +297,12 @@ struct HelpView: View {
 
     private var conflictsSection: some View {
         VStack(alignment: .leading, spacing: 14) {
+            HelpCard(title: L("更新前防踩雷：冲突雷达（Conflict Radar）", "Avoid Surprises Before Updating: Conflict Radar")) {
+                bullet(L("打开方式：点击左侧边栏或工作副本顶部的蓝色「↓N」徽章，或点工具栏信号天线图标（冲突雷达）。", "How to open: click the blue ↓N badge in the sidebar or header, or click the antenna icon in the toolbar."))
+                bullet(L("提前预警：自动把远程待拉取项拆成「⚠️ 预计冲突（本地与远程都改过，置顶标橙）」和「📥 安全更新（本地干净，标蓝）」两组。", "Early warning: splits incoming updates into Likely Conflicts (orange, pinned on top) and Safe Updates (blue)."))
+                bullet(L("先看再更 + 仅拉取安全项：选中高危文件可直接预览「我的本地改动 vs 远程 HEAD」词级 Diff；若暂时不想合并冲突，可点左下角「仅拉取安全项（跳过冲突）」先把无冲突代码安全拉下来。", "Inspect & selective pull: preview \"My Local vs Remote HEAD\" diffs first, or click \"Pull Safe Items Only\" to skip likely conflicts for now."))
+            }
+
             HelpCard(title: L("冲突标记到底怎么看？", "How to Read Conflict Markers")) {
                 bullet(L("蓝色区块 <<<<<<< .mine ：你本地修改的代码。", "Blue block (<<<<<<< .mine): Your local changes."))
                 bullet(L("橙色区块 ||||||| .r旧版（可选）：你和同事改动前的共同原始版本（diff3 基准），帮助你判断两边各自改了啥。", "Orange block (||||||| .rBase, optional): The common ancestor before both edits."))
@@ -359,9 +366,9 @@ struct HelpView: View {
             }
 
             HelpCard(title: L("远程仓库浏览器 (⌘B) & 跨分支对比", "Repo Browser (⌘B) & Cross-Branch Compare")) {
-                termRow(L("仓库浏览器 (⌘B)", "Repo Browser (⌘B)"),
-                        L("无需把庞大的远程库整份检出到本地，输入 URL 即可像访达一样浏览目录、点星标收藏常用地址、切版本号看历史快照、双击预览文本文件，并支持新建文件夹、复制建分支、重命名与导出。",
-                          "Explore any remote SVN repository without checking out: bookmark URLs, inspect historical revisions, preview files, and run remote mkdir/copy/move/export."))
+                termRow(L("仓库浏览器 (⌘B) 与自定义收藏别名", "Repo Browser (⌘B) & Custom Bookmark Aliases"),
+                        L("无需把庞大的远程库整份检出到本地，输入 URL 即可像访达一样浏览目录、点星标收藏并自定义显示别名（左侧边栏右键星标可随时「修改别名…」）、切版本号看历史快照、双击预览文本文件，并支持新建文件夹、复制建分支、重命名与导出。",
+                          "Explore any remote SVN repository without checking out: bookmark URLs with custom display aliases (right-click sidebar bookmarks anytime to rename), inspect historical revisions, preview files, and run remote mkdir/copy/move/export."))
                 termRow(L("跨分支 / 跨版本对比", "Cross-Branch / Revision Compare"),
                         L("在仓库浏览器点击「对比分支/版本…」或在收藏夹右键触发，基于 svn diff --summarize 快速列出两个分支、标签或版本间的全部差异，点击任意文件看左右对比，也能直接导出差异增量包。",
                           "List all differences between two branches, tags, or revisions via svn diff --summarize, inspect side-by-side diffs, or export the diff as a patch package."))
