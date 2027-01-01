@@ -108,21 +108,34 @@ struct ContentView: View {
                     .tag(SidebarItem.repoBrowser(nil))
 
                 ForEach(model.repoURLs, id: \.self) { url in
-                    Label(url.lastURLComponent, systemImage: "star.fill")
-                        .help(url)
+                    let displayName = model.repoDisplayName(for: url)
+                    let decodedURL = url.removingPercentEncoding ?? url
+                    Label(displayName, systemImage: "star.fill")
+                        .help(decodedURL)
                         .tag(SidebarItem.repoBrowser(url))
                         .contextMenu {
                             Button(L("打开浏览", "Browse")) { model.selection = .repoBrowser(url) }
+                            Button(L("修改别名…", "Rename Alias…")) {
+                                guard let alias = AuthPrompter.input(
+                                    L("修改收藏别名", "Rename Bookmark"),
+                                    detail: L("为 \(decodedURL) 设置显示名称（留空则恢复为默认目录名「\(url.lastURLComponent)」）：",
+                                              "Set a custom label for \(decodedURL) (leave empty to reset to \"\(url.lastURLComponent)\"):"),
+                                    defaultValue: displayName,
+                                    ok: L("保存", "Save")
+                                ) else { return }
+                                model.setRepoAlias(alias, for: url)
+                            }
+                            Divider()
                             Button(L("显示日志", "Show Log")) {
-                                openWindow(value: LogTarget(target: url, title: url.lastURLComponent, wcPath: nil))
+                                openWindow(value: LogTarget(target: url, title: displayName, wcPath: nil))
                             }
                             Button(L("对比分支/版本…", "Compare Branches/Revisions…")) {
                                 openWindow(value: RemoteCompareTarget(oldURL: url, oldRev: "HEAD", newURL: url, newRev: "HEAD"))
                             }
-                            Button(L("复制 URL", "Copy URL")) { Shell.copy(url) }
+                            Button(L("复制 URL", "Copy URL")) { Shell.copy(decodedURL) }
                             Divider()
                             Button(L("取消收藏", "Remove Bookmark"), role: .destructive) {
-                                model.repoURLs.removeAll { $0 == url }
+                                model.removeRepoBookmark(url)
                             }
                         }
                 }

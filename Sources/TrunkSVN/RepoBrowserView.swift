@@ -360,9 +360,18 @@ struct RepoBrowserView: View {
 
     private func toggleBookmark() {
         if isBookmarked {
-            model.repoURLs.removeAll { $0 == currentURL }
+            model.removeRepoBookmark(currentURL)
         } else {
-            model.repoURLs.append(currentURL)
+            let decoded = currentURL.removingPercentEncoding ?? currentURL
+            let defaultName = currentURL.lastURLComponent
+            guard let alias = AuthPrompter.input(
+                L("收藏仓库地址", "Bookmark Repository URL"),
+                detail: L("将在左侧边栏添加快捷入口（\(decoded)），可自定义显示别名，或直接回车使用默认名称：",
+                          "Add a sidebar shortcut for \(decoded). Enter a custom alias or press Return for the default name:"),
+                defaultValue: defaultName,
+                ok: L("收藏", "Bookmark")
+            ) else { return }
+            model.addRepoBookmark(currentURL, alias: alias)
         }
     }
 

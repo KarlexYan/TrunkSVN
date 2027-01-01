@@ -114,6 +114,8 @@ final class AppModel {
         }
     }
     var repoURLs: [String] { didSet { defaults.set(repoURLs, forKey: "repoURLs") } }
+    /// 远程收藏地址的自定义别名映射（url -> alias，未设置时默认显示末级目录名）
+    var repoAliases: [String: String] { didSet { defaults.set(repoAliases, forKey: "repoAliases") } }
     var recentURLs: [String] { didSet { defaults.set(recentURLs, forKey: "recentURLs") } }
     var messageHistory: [String] { didSet { defaults.set(messageHistory, forKey: "messageHistory") } }
 
@@ -139,6 +141,7 @@ final class AppModel {
         workingCopies = (defaults.data(forKey: "workingCopies"))
             .flatMap { try? JSONDecoder().decode([WorkingCopyRef].self, from: $0) } ?? []
         repoURLs = defaults.stringArray(forKey: "repoURLs") ?? []
+        repoAliases = (defaults.dictionary(forKey: "repoAliases") as? [String: String]) ?? [:]
         recentURLs = defaults.stringArray(forKey: "recentURLs") ?? []
         messageHistory = defaults.stringArray(forKey: "messageHistory") ?? []
         if let first = workingCopies.first { selection = .workingCopy(first.id) }
@@ -182,6 +185,34 @@ final class AppModel {
     func removeWorkingCopy(_ id: UUID) {
         workingCopies.removeAll { $0.id == id }
         if selection == .workingCopy(id) { selection = workingCopies.first.map { .workingCopy($0.id) } }
+    }
+
+    func repoDisplayName(for url: String) -> String {
+        if let alias = repoAliases[url]?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
+            return alias
+        }
+        return url.lastURLComponent
+    }
+
+    func setRepoAlias(_ alias: String?, for url: String) {
+        let trimmed = alias?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty || trimmed == url.lastURLComponent {
+            repoAliases.removeValue(forKey: url)
+        } else {
+            repoAliases[url] = trimmed
+        }
+    }
+
+    func addRepoBookmark(_ url: String, alias: String? = nil) {
+        if !repoURLs.contains(url) {
+            repoURLs.append(url)
+        }
+        setRepoAlias(alias, for: url)
+    }
+
+    func removeRepoBookmark(_ url: String) {
+        repoURLs.removeAll { $0 == url }
+        repoAliases.removeValue(forKey: url)
     }
 
     func noteURL(_ url: String) {
