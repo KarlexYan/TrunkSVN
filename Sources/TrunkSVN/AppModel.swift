@@ -144,6 +144,8 @@ final class AppModel {
     }
     /// 用户偏好的外部编辑器 .app 路径（空字符串表示使用系统默认应用）
     var preferredEditorPath: String { didSet { defaults.set(preferredEditorPath, forKey: "preferredEditorPath") } }
+    /// 全局过滤开关：WorkingCopyModel.rebuildDerived() 依赖此属性，变更时需通知所有缓存实例刷新派生列表
+    /// （若日后在此新增其他影响工作副本列表的全局过滤开关，需同样遍历 wcModels 调用 rebuildDerived()）
     var showUnversioned: Bool {
         didSet {
             defaults.set(showUnversioned, forKey: "showUnversioned")

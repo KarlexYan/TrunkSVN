@@ -422,6 +422,7 @@ struct ChangesView: View {
             indentLevel: indentLevel,
             showChangelistBadge: false,
             isChecked: isChecked,
+            language: model.language,
             onToggleCheck: {
                 if isChecked { wc.checked.remove(entry.path) } else { wc.checked.insert(entry.path) }
             }
@@ -442,6 +443,7 @@ struct ChangesView: View {
             FolderTreeRow(
                 folder: folder,
                 checkState: checkState,
+                language: model.language,
                 onToggleExpand: {
                     withAnimation(.easeInOut(duration: 0.14)) {
                         if collapsedDirs.contains(dirKey) {
@@ -879,6 +881,7 @@ struct ChangesView: View {
     }
 }
 
+/// 独立拆出以隔离 wc.selection 观察范围：切换右侧 Diff 时不触发左侧提交框等无关区域重绘
 private struct WorkingCopyDiffPane: View {
     let wc: WorkingCopyModel
     @Environment(AppModel.self) private var model
@@ -1037,6 +1040,7 @@ private struct CommitMessageTextArea: View {
     }
 }
 
+/// 独立拆出以隔离 wc.checkedCommittableCount / keepLocks 观察范围，避免与提交说明输入区互相触发重绘
 private struct CommitActionFooter: View {
     @Bindable var wc: WorkingCopyModel
     @Environment(AppModel.self) private var model
@@ -1165,6 +1169,7 @@ private struct ChangelistSectionHeader: View {
 private struct FolderTreeRow: View {
     let folder: ChangeTreeItem.Folder
     let checkState: FolderCheckState
+    let language: AppLanguage
     let onToggleExpand: () -> Void
     let onToggleCheck: () -> Void
 
@@ -1196,7 +1201,8 @@ private struct FolderTreeRow: View {
             FolderTreeRowLabel(
                 displayPath: folder.displayPath,
                 hasConflict: folder.hasConflict,
-                fileCount: folder.fileCount
+                fileCount: folder.fileCount,
+                language: language
             )
             .equatable()
             .contentShape(Rectangle())
@@ -1211,6 +1217,8 @@ private struct FolderTreeRowLabel: View, Equatable {
     let displayPath: String
     let hasConflict: Bool
     let fileCount: Int
+    /// 刻意参与 Equatable 比较以穿透 `.equatable()`：body 内通过 L() 读取语言，删掉此字段会导致切语言时冲突 tooltip 不刷新
+    let language: AppLanguage
 
     var body: some View {
         HStack(spacing: 5) {
@@ -1246,6 +1254,7 @@ private struct StatusRow: View {
     var indentLevel: Int = 0
     var showChangelistBadge: Bool = true
     let isChecked: Bool
+    let language: AppLanguage
     let onToggleCheck: () -> Void
 
     var body: some View {
@@ -1271,7 +1280,7 @@ private struct StatusRow: View {
                 entry: entry,
                 displayName: displayName,
                 showChangelistBadge: showChangelistBadge,
-                language: AppModel.shared.language
+                language: language
             )
             .equatable()
         }
@@ -1284,6 +1293,7 @@ private struct StatusRowDetails: View, Equatable {
     let entry: StatusEntry
     let displayName: String?
     let showChangelistBadge: Bool
+    /// 刻意参与 Equatable 比较以穿透 `.equatable()`：body 内通过 L() 与 StatusKind.label 读取当前语言，勿作为“未使用属性”误删
     let language: AppLanguage
 
     var body: some View {

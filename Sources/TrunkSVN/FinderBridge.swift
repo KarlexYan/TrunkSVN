@@ -5,7 +5,7 @@ import Observation
 import SVNKit
 
 /// 通过本地环回接口与 Finder Sync 扩展交换数据（沙盒安全、无需受限 Entitlement）
-struct FinderStatusSnapshot: Codable, Sendable {
+struct FinderStatusSnapshot: Codable, Equatable, Sendable {
     var roots: [String]
     /// 精确路径 -> 角标标识（normal / modified / added / deleted / conflicted / unversioned / locked）
     var exact: [String: String]
@@ -37,14 +37,14 @@ struct PendingFinderSelect: Equatable {
 final class FinderBridge {
     static let shared = FinderBridge()
     static let port: UInt16 = 47621
-    static let statusChangedNotification = Notification.Name("io.github.trunksvn.statusUpdated")
+    nonisolated static let statusChangedNotification = Notification.Name("io.github.trunksvn.statusUpdated")
 
     var pendingSheet: PendingFinderSheet?
     var pendingSelect: PendingFinderSelect?
     var openLogHandler: ((LogTarget) -> Void)?
     var openCheckoutHandler: (() -> Void)?
 
-    private struct PerRootBadges: Sendable {
+    private struct PerRootBadges: Equatable, Sendable {
         var root: String
         var exact: [String: String]
         var ignored: [String]
@@ -61,11 +61,16 @@ final class FinderBridge {
     private var listener: NWListener?
     private var snapshotRevision = 0
     private let jsonBox = JSONBox()
+    /// 串行后台队列：保证按 snapshotRevision 顺序编码并写入 jsonBox，防止乱序覆盖
+    private let encodeQueue = DispatchQueue(label: "io.github.trunksvn.finder-encode", qos: .utility)
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var perRootCache: [String: PerRootBadges] = [:]
+    /// 每个工作副本缓存的单调版本号，用于防止旧的后台扫描结果覆盖更新的 ingestEntries 数据
+    @ObservationIgnored private var rootCacheVersion: [String: Int] = [:]
     @ObservationIgnored private var pendingTargets: Set<String> = []
     @ObservationIgnored private var pendingFullRefresh = false
-    @ObservationIgnored private var lastBroadcastSignature = Data()
+    /// 上一次实际广播的快照内容（revision 固定为 0），用于零重复编码去重
+    @ObservationIgnored private var lastBroadcastSnapshot: FinderStatusSnapshot?
 
     private init() {}
 
@@ -131,55 +136,36 @@ final class FinderBridge {
         let root = Self.normalize(wcRoot)
         let badges = Self.buildBadges(root: root, entries: entries)
         perRootCache[root] = badges
+        rootCacheVersion[root, default: 0] &+= 1
         pendingTargets.remove(root)
-        Task { [weak self] in
-            await self?.rebuildSnapshot(skipScan: true)
-        }
+        publishFromCache()
     }
 
-    private func rebuildSnapshot(skipScan: Bool = false) async {
+    private func rebuildSnapshot() async {
         let model = AppModel.shared
         let normalizedRoots = model.workingCopies.map { Self.normalize($0.path) }
-        let lang: String = {
-            switch L10n.resolved {
-            case .zhHans: return "zh-Hans"
-            case .zhHant: return "zh-Hant"
-            case .en: return "en"
-            }
-        }()
-        let isLite = model.isLiteMode
         let cfg = SVNConfig(svnPath: model.svnPath, trustServerCert: model.trustServerCert, allowLegacyTLS: model.allowLegacyTLS)
 
-        let fullRefresh = skipScan ? false : pendingFullRefresh
-        let dirtySet = skipScan ? [] : pendingTargets
-        if !skipScan {
-            pendingFullRefresh = false
-            pendingTargets.removeAll()
-        }
+        let fullRefresh = pendingFullRefresh
+        let dirtySet = pendingTargets
+        pendingFullRefresh = false
+        pendingTargets.removeAll()
 
-        let currentCache = perRootCache
         let rootsToScan: [String] = fullRefresh
             ? normalizedRoots
-            : normalizedRoots.filter { dirtySet.contains($0) || currentCache[$0] == nil }
-        let nextRev = snapshotRevision + 1
+            : normalizedRoots.filter { dirtySet.contains($0) || perRootCache[$0] == nil }
+        let scanStartVersions: [String: Int] = Dictionary(
+            uniqueKeysWithValues: rootsToScan.map { ($0, rootCacheVersion[$0] ?? 0) }
+        )
 
-        struct BuildOutput: Sendable {
-            var updatedCache: [String: PerRootBadges]
-            var signature: Data
-            var payload: Data
-        }
-
-        // 全程在后台低优先级线程池并发执行 svn status、父目录传播计算与 JSON 编码，彻底释放主线程
-        let output: BuildOutput? = await Task.detached(priority: .utility) {
-            let client = SVNClient(config: cfg, auth: .keychainOnly)
-            var mergedCache: [String: PerRootBadges] = [:]
-            let validSet = Set(normalizedRoots)
-            for (k, v) in currentCache where validSet.contains(k) {
-                mergedCache[k] = v
-            }
-
-            if !rootsToScan.isEmpty {
-                let scanned: [PerRootBadges] = await withTaskGroup(of: PerRootBadges?.self) { group in
+        // 仅在后台并发扫描变更的工作副本，回到 MainActor 后按版本号按项合并，避免整份覆盖并发更新的缓存
+        let scanned: [PerRootBadges]
+        if rootsToScan.isEmpty {
+            scanned = []
+        } else {
+            scanned = await Task.detached(priority: .utility) {
+                let client = SVNClient(config: cfg, auth: .keychainOnly)
+                return await withTaskGroup(of: PerRootBadges?.self) { group in
                     for root in rootsToScan {
                         group.addTask {
                             if Task.isCancelled { return nil }
@@ -192,60 +178,78 @@ final class FinderBridge {
                     }
                     return list
                 }
-                if Task.isCancelled { return nil }
-                for item in scanned {
-                    mergedCache[item.root] = item
-                }
-            }
-
-            var exact: [String: String] = [:]
-            var ignored: [String] = []
-            var unversionedDirs: [String] = []
-            for root in normalizedRoots {
-                if let r = mergedCache[root] {
-                    exact.merge(r.exact) { _, new in new }
-                    ignored.append(contentsOf: r.ignored)
-                    unversionedDirs.append(contentsOf: r.unversionedDirs)
-                } else {
-                    exact[root] = "normal"
-                }
-            }
-
-            let sigSnap = FinderStatusSnapshot(
-                roots: normalizedRoots,
-                exact: exact,
-                ignored: ignored,
-                unversionedDirs: unversionedDirs,
-                language: lang,
-                liteMode: isLite,
-                revision: 0
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            let sigData = (try? encoder.encode(sigSnap)) ?? Data()
-
-            var finalSnap = sigSnap
-            finalSnap.revision = nextRev
-            let payloadData = (try? JSONEncoder().encode(finalSnap)) ?? Data()
-            return BuildOutput(updatedCache: mergedCache, signature: sigData, payload: payloadData)
-        }.value
+            }.value
+        }
 
         if Task.isCancelled { return }
-        guard let output else { return }
 
-        perRootCache = output.updatedCache
-        guard output.signature != lastBroadcastSignature else { return }
-        lastBroadcastSignature = output.signature
-        snapshotRevision = nextRev
-        jsonBox.set(output.payload)
+        for item in scanned {
+            // 若扫描期间该仓库已被更新的 ingestEntries 写入，保留更新的结果不回退覆盖
+            guard (rootCacheVersion[item.root] ?? 0) == scanStartVersions[item.root] else { continue }
+            perRootCache[item.root] = item
+            rootCacheVersion[item.root, default: 0] &+= 1
+        }
 
-        // 广播状态变更通知给 Finder Sync 扩展立即刷新角标
-        DistributedNotificationCenter.default().postNotificationName(
-            Self.statusChangedNotification,
-            object: String(snapshotRevision),
-            userInfo: nil,
-            deliverImmediately: true
+        publishFromCache()
+    }
+
+    /// 汇总当前 perRootCache 并按内容去重广播；JSON 编码投递到串行后台队列，保持主线程零编码且广播严格有序
+    private func publishFromCache() {
+        let model = AppModel.shared
+        let normalizedRoots = model.workingCopies.map { Self.normalize($0.path) }
+        let validSet = Set(normalizedRoots)
+        perRootCache = perRootCache.filter { validSet.contains($0.key) }
+        rootCacheVersion = rootCacheVersion.filter { validSet.contains($0.key) }
+
+        let lang: String = {
+            switch L10n.resolved {
+            case .zhHans: return "zh-Hans"
+            case .zhHant: return "zh-Hant"
+            case .en: return "en"
+            }
+        }()
+
+        var exact: [String: String] = [:]
+        var ignored: [String] = []
+        var unversionedDirs: [String] = []
+        for root in normalizedRoots {
+            if let r = perRootCache[root] {
+                exact.merge(r.exact) { _, new in new }
+                ignored.append(contentsOf: r.ignored)
+                unversionedDirs.append(contentsOf: r.unversionedDirs)
+            } else {
+                exact[root] = "normal"
+            }
+        }
+
+        let comparableSnap = FinderStatusSnapshot(
+            roots: normalizedRoots,
+            exact: exact,
+            ignored: ignored,
+            unversionedDirs: unversionedDirs,
+            language: lang,
+            liteMode: model.isLiteMode,
+            revision: 0
         )
+        guard comparableSnap != lastBroadcastSnapshot else { return }
+        lastBroadcastSnapshot = comparableSnap
+        snapshotRevision += 1
+
+        var finalSnap = comparableSnap
+        finalSnap.revision = snapshotRevision
+        let box = jsonBox
+        let revString = String(snapshotRevision)
+        encodeQueue.async {
+            guard let payload = try? JSONEncoder().encode(finalSnap) else { return }
+            box.set(payload)
+            // 广播状态变更通知给 Finder Sync 扩展立即刷新角标
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.statusChangedNotification,
+                object: revString,
+                userInfo: nil,
+                deliverImmediately: true
+            )
+        }
     }
 
     nonisolated private static func scanRoot(_ root: String, client: SVNClient) async -> PerRootBadges {

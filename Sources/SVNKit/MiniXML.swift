@@ -58,34 +58,43 @@ public final class XNode {
 }
 
 enum SVNDate {
-    /// 快速零分配解析 svn ISO-8601 UTC 时间（形如 2026-12-31T03:12:17.123456Z），避免高频构造 ISO8601DateFormatter
+    /// 快速零分配解析 svn --xml 输出的 ISO-8601 UTC 时间（形如 `2026-12-31T03:12:17.123456Z`），避免高频构造 ISO8601DateFormatter。
+    /// 注意：按 svn XML 约定固定作为 UTC 解析并截断到秒级（忽略小数秒，不处理非 UTC 时区偏移）。
     static func parse(_ s: String?) -> Date? {
         guard let s, s.utf8.count >= 19 else { return nil }
         let bytes = Array(s.utf8.prefix(19))
-        // 验证分隔符位置：YYYY-MM-DDTHH:MM:SS
-        guard bytes[4] == 45, bytes[7] == 45, (bytes[10] == 84 || bytes[10] == 32), bytes[13] == 58, bytes[16] == 58 else {
+        // 验证 YYYY-MM-DDTHH:MM:SS（兼容空格分隔日期与时间）
+        guard bytes[4] == UInt8(ascii: "-"),
+              bytes[7] == UInt8(ascii: "-"),
+              bytes[10] == UInt8(ascii: "T") || bytes[10] == UInt8(ascii: " "),
+              bytes[13] == UInt8(ascii: ":"),
+              bytes[16] == UInt8(ascii: ":") else {
             return nil
         }
-        func digit(_ idx: Int) -> Int32? {
-            let b = bytes[idx]
-            guard b >= 48 && b <= 57 else { return nil }
-            return Int32(b - 48)
+        func parseInt(_ start: Int, count: Int) -> Int32? {
+            var value: Int32 = 0
+            for i in start..<(start + count) {
+                let b = bytes[i]
+                guard b >= UInt8(ascii: "0"), b <= UInt8(ascii: "9") else { return nil }
+                value = value * 10 + Int32(b - UInt8(ascii: "0"))
+            }
+            return value
         }
-        guard let y0 = digit(0), let y1 = digit(1), let y2 = digit(2), let y3 = digit(3),
-              let m0 = digit(5), let m1 = digit(6),
-              let d0 = digit(8), let d1 = digit(9),
-              let h0 = digit(11), let h1 = digit(12),
-              let n0 = digit(14), let n1 = digit(15),
-              let s0 = digit(17), let s1 = digit(18) else {
+        guard let year = parseInt(0, count: 4),
+              let month = parseInt(5, count: 2),
+              let day = parseInt(8, count: 2),
+              let hour = parseInt(11, count: 2),
+              let minute = parseInt(14, count: 2),
+              let second = parseInt(17, count: 2) else {
             return nil
         }
         var t = tm()
-        t.tm_year = (y0 * 1000 + y1 * 100 + y2 * 10 + y3) - 1900
-        t.tm_mon = (m0 * 10 + m1) - 1
-        t.tm_mday = d0 * 10 + d1
-        t.tm_hour = h0 * 10 + h1
-        t.tm_min = n0 * 10 + n1
-        t.tm_sec = s0 * 10 + s1
+        t.tm_year = year - 1900
+        t.tm_mon = month - 1
+        t.tm_mday = day
+        t.tm_hour = hour
+        t.tm_min = minute
+        t.tm_sec = second
         let secs = timegm(&t)
         return Date(timeIntervalSince1970: TimeInterval(secs))
     }

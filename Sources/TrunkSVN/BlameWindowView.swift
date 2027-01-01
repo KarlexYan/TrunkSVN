@@ -651,6 +651,7 @@ private struct BlameCodeRow: View, Equatable {
     let numberWidth: CGFloat
     let minCodeWidth: CGFloat
     let colorScheme: ColorScheme
+    /// 刻意参与 Equatable 比较以穿透 `.equatable()`：body 内通过 L() 渲染「本地 / 未提交」文案，勿作为“未使用属性”误删
     let language: AppLanguage
 
     private var line: BlameLine { prepared.line }

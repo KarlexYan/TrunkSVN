@@ -35,8 +35,14 @@ final class WorkingCopyModel {
     var keepLocks = false
     var lastLoaded: Date?
 
-    // 预计算的视图派生数据：仅在 entries / filter / checkRemote / showUnversioned 变化时单次线性遍历更新，
-    // 点击行（selection）、勾选（checked）、输入提交说明（message）绝不触发重复过滤和分组计算
+    // MARK: - 派生状态缓存契约
+    // 以下派生字段仅由 `rebuildDerived()` 统一维护，确保点击选中（selection）、勾选（checked）与输入提交说明（message）
+    // 绝不触发列表重滤、分组重组或目录树重建。
+    // 依赖输入源（任一变化时必须调用 `rebuildDerived()`，否则 UI 会显示过期快照）：
+    //   1. `entries`（由 `reload()` 更新）
+    //   2. `filter` / `checkRemote`（本类 `didSet` 自动触发）
+    //   3. `AppModel.shared.showUnversioned`（由 `AppModel.showUnversioned.didSet` 广播通知所有缓存实例）
+    // `rebuildDerived()` 同时递增 `derivedVersion` 使 `treeCache` 失效，并重新计算 `checkedCommittableCount`。
     var visibleEntries: [StatusEntry] = []
     var regularEntries: [StatusEntry] = []
     var defaultEntries: [StatusEntry] = []
@@ -173,16 +179,17 @@ final class WorkingCopyModel {
             entries = sortedEntries
             entryByPath = Dictionary(sortedEntries.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
 
-            // 新出现的条目按默认规则勾选（未版本化与 ignore-on-commit 默认不勾）
+            // 新出现的条目按默认规则勾选（未版本化与 ignore-on-commit 默认不勾）；本地汇总后一次性写回，避免循环内重复触发 didSet
             let current = Set(sortedEntries.map(\.path))
-            checked = checked.intersection(current)
+            var nextChecked = checked.intersection(current)
             for e in sortedEntries where !previous.contains(e.path) && e.effective.isCommittable && !e.isIgnoredOnCommit {
-                checked.insert(e.path)
+                nextChecked.insert(e.path)
             }
             // 刚移入 ignore-on-commit 的条目自动取消勾选，避免误提交
             for e in sortedEntries where e.isIgnoredOnCommit && !prevIgnoredOnCommit.contains(e.path) {
-                checked.remove(e.path)
+                nextChecked.remove(e.path)
             }
+            checked = nextChecked
             selection = selection.intersection(current)
             rebuildDerived()
             loadError = nil

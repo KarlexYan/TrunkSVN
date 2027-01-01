@@ -73,17 +73,17 @@ public enum ChangeTreeBuilder {
         // 单次自底向上遍历：同时完成单链空目录压缩与目录统计聚合，避免 O(depth * N) 重复遍历
         func compactAndSummarize(_ node: Node) {
             for child in node.children.values { compactAndSummarize(child) }
-            if node !== root {
-                while node.files.isEmpty && node.children.count == 1, let only = node.children.values.first {
-                    node.name = "\(node.name)/\(only.name)"
-                    node.fullPath = only.fullPath
-                    node.files = only.files
-                    node.children = only.children
-                    node.allPaths = only.allPaths
-                    node.committablePaths = only.committablePaths
-                    node.hasConflict = only.hasConflict
-                    return
-                }
+            // 子节点已先完成压缩与统计，若当前非根目录下仅有唯一子目录且无直属文件，直接合并并继承其统计结果
+            if node !== root, node.files.isEmpty, node.children.count == 1,
+               let only = node.children.values.first {
+                node.name = "\(node.name)/\(only.name)"
+                node.fullPath = only.fullPath
+                node.files = only.files
+                node.children = only.children
+                node.allPaths = only.allPaths
+                node.committablePaths = only.committablePaths
+                node.hasConflict = only.hasConflict
+                return
             }
             var all: [String] = []
             var committable: [String] = []
