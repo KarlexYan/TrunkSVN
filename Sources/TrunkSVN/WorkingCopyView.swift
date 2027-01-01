@@ -205,12 +205,13 @@ struct WorkingCopyView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            Picker("", selection: $tab) {
+        ToolbarItem(placement: .principal) {
+            Picker(L("视图", "View"), selection: $tab) {
                 ForEach(Tab.allCases, id: \.self) { Text($0.title) }
             }
+            .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 140)
+            .fixedSize()
         }
         ToolbarItemGroup(placement: .primaryAction) {
             Button { sheet = .conflictRadar } label: {
