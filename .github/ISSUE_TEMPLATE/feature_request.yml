@@ -1,0 +1,19 @@
+name: Feature Request / 功能建议
+description: Suggest an improvement or new feature for TrunkSVN / 提出新功能或体验改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case / 使用场景与痛点
+      description: Describe the SVN workflow pain point you want to solve.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望效果
+      description: How would you like TrunkSVN to handle this?
+    validations:
+      required: true

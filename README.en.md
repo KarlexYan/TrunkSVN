@@ -4,62 +4,107 @@
   <a href="README.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <b>English</b>
 </p>
 
-A free, lightweight, native macOS Subversion (SVN) client built with SwiftUI — designed for modern macOS with native macOS 26/27 Liquid Glass styling and an embedded Finder Sync Extension.
+<p align="center">
+  <a href="https://github.com/KarlexYan/TrunkSVN/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/KarlexYan/TrunkSVN?include_prereleases&style=flat-square&color=0a84ff"></a>
+  <img alt="Platform" src="https://img.shields.io/badge/macOS-14%2B%20%7C%20Liquid%20Glass%2026%2F27-007aff?style=flat-square&logo=apple&logoColor=white">
+  <img alt="Swift" src="https://img.shields.io/badge/SwiftUI-Zero%20Dependencies-f05138?style=flat-square&logo=swift&logoColor=white">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL%20v3-34c759?style=flat-square"></a>
+</p>
+
+<p align="center">
+  A free, open-source, high-performance native macOS Subversion (SVN) client.<br>
+  Zero third-party dependencies (~12 MB SwiftUI app), native macOS 26/27 Liquid Glass styling, embedded Finder Sync Extension, Pre-Update Conflict Radar, Built-in 3-Way Conflict Editor, Line-by-Line Blame Heatmap, and instant Full / Lite Mode switching.
+</p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/changes-diff.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/changes-diff-light.png">
-    <img alt="TrunkSVN Working Copy & Side-by-Side Diff" src="docs/screenshots/changes-diff.png" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en/changes-diff.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/en/changes-diff-light.png">
+    <img alt="TrunkSVN Working Copy Changes, Multi-Task Changelists & Word-Level Diff" src="docs/screenshots/en/changes-diff.png" width="100%">
   </picture>
 </p>
 
-## Features
+## Why TrunkSVN?
 
-- **Native, Lightweight, Liquid Glass & Dual Workspace Modes**: Pure SwiftUI (~10 MB `.app`), instant launch and low memory footprint, featuring native macOS 26/27 Liquid Glass UI, live Light / Dark / System appearance switching, and instant **Full Mode / Lite Mode (IDE Companion)** toggling (`⇧⌘L`) — tailored for IntelliJ IDEA users who only need core SVN operations, Finder badges & context menu, Repo Browser, Compact Tree, Word Diff, and `ignore-on-commit` without extra workbench clutter.
-- **Finder Context Menu & Status Badges**: Embedded sandboxed `Finder Sync Extension` rendering 7 crisp Retina vector overlay badges (Normal, Modified, Added, Deleted, Conflicted, Locked, Unversioned) with automatic parent-folder propagation, adaptive Light/Dark 2x Retina menu icons, top-level **SVN Update / SVN Commit…**, a context-aware `TrunkSVN ▸` submenu, and a Finder toolbar button.
-- **Complete Working Copy Workflow**:
-  - Multi-repo sidebar (drag & drop folders) with zero-latency real-time sync of local change, conflict, and incoming update counts;
-  - **Compact Directory Tree & Flat Views**: Toggle between flat and compact tree views that automatically collapse single-child folder chains (e.g. `server/src/main/java/.../util`), complete with tri-state folder checkboxes (checked / mixed / unchecked) and right-click batch actions on entire directories;
-  - **Word-Level Side-by-Side Diff**: Inline token highlighting for changed lines, plus toggles for **Changes Only**, **Ignore Whitespace**, and **Line Wrap vs. Synchronized Horizontal Scroll** (with pinned line numbers), backed by off-main-thread precomputation and a 48-entry LRU cache;
-  - Selective commit (auto-add unversioned & auto-delete missing), batch right-click actions across all checked items, quick commit prefix chips (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`), commit message history reuse, and live output progress sheet;
-  - **Pre-Commit Guard**: Automatically scans checked files before committing to catch unresolved conflict markers (`<<<<<<<`), secrets or local-only configs (`.env`, `*.key`, `local.properties`), oversized files (configurable threshold), and debug statements — letting you one-click move configs to `ignore-on-commit` or commit only safe items;
-  - **Multi-Task Custom Changelists & `ignore-on-commit`**: Right-click tracked files to create collapsible custom changelist groups (complete with tri-state checkboxes, one-click **"Only"** group selection, rename, and ungroup), alongside the built-in *Ignore on Commit* (`ignore-on-commit`) group that is never auto-checked or counted in warning badges — backed 100% by native `svn changelist` for seamless interoperability with IntelliJ IDEA, other SVN clients, and the CLI.
-- **Pre-Update Conflict Radar & Built-in Conflict Merge Editor**:
-  - **Conflict Radar (Pre-Update Preview)**: Click the blue `↓N` badge in the sidebar or header (or the toolbar antenna icon) to scan incoming remote updates before pulling — likely conflicts where both local and remote changed are pinned in orange, with live **"My Local vs. Remote HEAD"** word-level diffs and one-click **"Pull Safe Items Only"**;
-  - **Built-in Conflict Merge Editor & External Editor Integration**: Built-in monospace code conflict editor (`<<<<<<< / ======= / >>>>>>>` highlighting, jump-to-next, undo/redo, lossless UTF-8 / GB18030 saving, remaining-marker warnings) plus a visual per-hunk merge view, direct tree-conflict editing, and one-click external IDE launch (IntelliJ IDEA, VS Code, Cursor, Xcode, etc.).
-- **Built for Real-World SVN Teams**:
-  - **Line-by-Line Annotation (`svn blame` / Annotate + Heatmap)**: Launch a dedicated annotation window from Changes, Log changed-files, or directly inside **Repo Browser (no checkout required)** — featuring a recency heatmap (blue → teal → orange, plus green for local uncommitted lines), click-to-highlight sibling lines with live commit message inspection, Ignore Whitespace (`-x -w`), and one-click **Annotate `rN-1`** to step back past refactoring commits.
-  - **One-Click Incremental Patch Package Export**: Select specific revisions or a revision range (`rStart → rEnd`) to export only added/modified files preserving the original directory hierarchy, complete with `CHANGELOG.txt` (including deleted files to clean up) and an optional `.zip` archive.
-  - **Full-Featured Repo Browser**: Browse remote repositories without checking out, navigate breadcrumbs, inspect specific revisions, preview files, create folders, copy (branch/tag), move/rename, delete, export, and **bookmark URLs with custom aliases** — with automatic decoding of UTF-8 / non-ASCII URLs in the address bar, breadcrumbs, and history.
-  - **Cross-Branch / Cross-Revision Compare**: Summarize all differences between any two branches, tags, or revisions (`svn diff --summarize`), inspect side-by-side diffs, and export the diff directly as an incremental patch package.
-  - **Multi-Repo Monitor & Menu Bar Helper**: Monitor all local working copies from the macOS menu bar, see local modifications, conflicts, and incoming remote updates at a glance, receive macOS notifications on new remote commits, and toggle the menu bar icon on/off anytime in Settings.
-  - **Essential SVN Operations**: Cleanup (vacuum pristines, remove unversioned/ignored), Relocate (server IP/domain/scheme changes), Lock / Steal Lock (`--force`) / Break Lock, Branch/Tag, Switch, Merge (with eligible revision picker & Dry-Run preview), and `svn:ignore` / `svn:externals` property editing.
-- **Enterprise Compatibility & Secure Credential Management**:
-  - **Legacy HTTPS / TLS 1.0–1.1 Support**: Built-in OpenSSL 3 compatibility config (enabled by default; modern servers still negotiate TLS 1.3 first) to connect smoothly to older corporate VisualSVN / HTTPS servers, plus one-click untrusted/self-signed certificate trust;
-  - **macOS Keychain & One-Click Local Code Signing**: Credentials are stored in macOS Login Keychain by default with in-memory session caching (plus a zero-disk *Session Only* mode). For open-source builds without an Apple Developer ID, built-in **One-Click Local Code Signing** creates a 10-year local certificate in your Login Keychain and signs the app without Xcode or CLI commands — eliminating repeated Keychain prompts across upgrades.
-- **Built-in Help Center, Interactive Onboarding & In-App GitHub Updater**: Launches a 6-step interactive guide on first run, includes a searchable 8-topic Help Center (`⌘?`), and automatically checks GitHub Releases for new versions with release notes and one-click download.
-- **Trilingual UI**: Instant in-app switching between **简体中文**, **繁體中文**, and **English** (or follow macOS system language).
+Subversion clients on macOS are often outdated, paid, or sluggish on large corporate repositories. **TrunkSVN** is built from scratch for modern macOS and real-world enterprise SVN teams:
+
+- **Pure Native Performance (Zero Dependencies)**: ~12 MB pure SwiftUI + AppKit bundle with instant launch and low memory usage. Persistent working-copy state caching (0ms sidebar switching), O(1) derived indexing & memoized compact directory trees, concurrent two-sided Diff fetching (2× faster remote log & branch diffs), background prewarming with a 64-entry pre-rendered LRU Diff cache, and off-main-thread I/O & XML parsing.
+- **Native Liquid Glass & Dual Workspace Modes (`⇧⌘L`)**: Built for macOS 26/27 Liquid Glass sidebars and centered glass toolbars with live Light / Dark / System switching. Toggle seamlessly between **Full Mode** and **Lite Mode (IDE Companion)** anytime — ideal for IntelliJ IDEA users who want a clean, zero-clutter SVN companion.
+- **Local-First & Zero Telemetry**: Every command runs directly through your local `svn` CLI to your own server — **no analytics, no proxies, no cloud**. Includes built-in legacy TLS 1.0–1.1 compatibility and one-click local code signing so Keychain never nags across updates.
+
+## Key Highlights
+
+### 1. Fast, Ergonomic Working Copy Workflow
+- **Flat & Compact Directory Tree Views**: Automatically collapse single-child folder chains (e.g. `src/main/java/com/acme/commerce/service`) into one clean row, complete with **tri-state folder checkboxes** (checked / mixed / unchecked) and right-click batch revert, update, or ignore on entire directories.
+- **Word-Level Side-by-Side Diff**: Inline token highlighting for modified lines, plus toggles for **Changes Only**, **Ignore Whitespace** (filter pure indentation noise), and **Line Wrap vs. Synchronized Horizontal Scroll** with pinned line numbers and next/previous hunk navigation.
+- **Multi-Task Custom Changelists & `ignore-on-commit`**: Juggling a feature and an urgent hotfix? Right-click tracked files to create collapsible custom changelists with tri-state checkboxes and one-click **"Only"** scoped selection. Built-in `ignore-on-commit` keeps local configs out of commits and red badges. Backed 100% by native `svn changelist` for full interoperability with IntelliJ IDEA and the `svn` CLI.
+- **Batch Context Menu & Quick Commit**: Check multiple files and right-click any checked row for batch actions with item counts; quick commit prefix chips (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`) and recent 25-message history; auto-adds unversioned items, auto-deletes missing items, and streams live cancellable output.
+
+### 2. Safety Nets Before Both Update & Commit
+- **Pre-Update Conflict Radar**: Click the blue `↓N` badge in the sidebar or header (or the toolbar antenna icon) to scan incoming updates before pulling — likely conflicts where both local and remote changed are pinned in orange, with live **"My Local vs. Remote HEAD"** word-level diffs and one-click **"Pull Safe Items Only"**.
+- **Pre-Commit Guard**: Sub-millisecond static scan before every commit to catch stray conflict markers (`<<<<<<<`), secrets or local configs (`.env`, `*.key`, `local.properties`), oversized files (configurable MB limit), and debug statements (`System.out.println`, `console.log`, `debugger`) — with one-click move to `ignore-on-commit` or commit safe files only.
+- **Built-In 3-Way Conflict Merge Editor + External IDE Launch**: Native monospace code editor (`<<<<<<< / ||||||| / ======= / >>>>>>>` highlighting, jump-to-next, undo/redo, lossless UTF-8 / GB18030 saving) plus a visual **Per-Hunk Merge** tab (Use Mine / Use Theirs / Keep Both), and one-click launch into IntelliJ IDEA, VS Code, Cursor, or Xcode.
+
+### 3. Power Tools Beyond IDE Plugins
+- **Line-by-Line Annotation (`svn blame` / Annotate + Heatmap)**: Open a dedicated annotation window from Changes, Log changed-files, or directly in **Repo Browser (no checkout required)**. Features a recency heatmap (cool blue → teal → warm orange, plus green for local uncommitted edits), click-to-highlight sibling lines with commit message inspection, Ignore Space (`-x -w`), and one-click **Annotate `rN-1`** to step back past refactoring commits.
+- **One-Click Incremental Patch Package Export**: Multi-select revisions in Log (or enter `rStart → rEnd`) to export only added/modified files preserving the original folder hierarchy, complete with `CHANGELOG.txt` (including deleted paths) and an optional `.zip` archive.
+- **Remote Repo Browser (`⌘B`) & Cross-Branch Compare**: Explore remote repositories without checking out, inspect any historical revision, preview files, mkdir/copy/move/delete/export remotely, and save **custom bookmark aliases** with automatic UTF-8 / non-ASCII URL decoding. Compare any two branches, tags, or revisions (`svn diff --summarize`) side by side and export diffs directly as patch packages.
+- **Finder Sync Extension**: Embedded sandboxed extension rendering 7 crisp Retina vector overlay badges (Normal, Modified, Added, Deleted, Conflicted, Locked, Unversioned — with parent-folder propagation while `ignore-on-commit` never turns parent folders red), adaptive Light/Dark 2x Retina icons, top-level **SVN Update / SVN Commit…**, and a context-aware `TrunkSVN ▸` submenu synced live with Full/Lite mode and UI language.
+- **Multi-Repo Monitor & Maintenance Toolkit**: Optional macOS menu bar monitor with silent remote polling and notifications; full SVN maintenance suite including Cleanup (release locks, vacuum `.svn/pristine`), Relocate, Lock / Steal / Break, Branch / Tag, Switch, Merge (eligible revision picker + Dry-Run preview), and `svn:ignore` / `svn:externals` property editing.
+
+### 4. Enterprise Compatibility, Local Signing & Built-In Docs
+- **Legacy Corporate HTTPS / TLS 1.0–1.1 Ready**: Built-in OpenSSL 3 compatibility config (enabled by default; modern servers still negotiate TLS 1.3 first) for older corporate VisualSVN servers, plus one-click self-signed certificate trust.
+- **macOS Keychain & One-Click Local Code Signing**: Stores credentials securely in macOS Login Keychain (or zero-disk *Session Only* mode in RAM). Built-in **One-Click Local Code Signing** creates a 10-year local certificate in your Login Keychain without Xcode or CLI commands and offers one-click re-signing after upgrades — eliminating repeated Keychain prompts.
+- **Interactive Onboarding, 9-Topic Help Center (`⌘?`) & Auto-Updater**: 6-step guided tour on first launch, searchable trilingual Help Center (with a **Git → SVN Quick Mapping** and **FAQ & Troubleshooting**), built-in GitHub Release update checker, and instant **简体中文 / 繁體中文 / English** switching.
+
+## Full Mode vs. Lite Mode (`⇧⌘L`)
+
+> Live inside IntelliJ IDEA and only want a crisp macOS companion for Finder badges, Repo Browser, and core SVN actions? Press `⇧⌘L` anytime to toggle **Lite Mode**:
+
+| Feature Area | Full Mode | Lite Mode (IDE Companion) |
+| :--- | :---: | :---: |
+| Update / Commit / Revert / Add / Delete / Log / Cleanup / Relocate / Properties / Export | ✅ | ✅ |
+| Finder Overlay Badges & Context Menu (auto-streamlined in Lite Mode) | ✅ | ✅ |
+| Remote Repo Browser (UTF-8 URL decoding + custom bookmark aliases) | ✅ | ✅ |
+| Flat / Compact Directory Tree, Word-Level Diff, `ignore-on-commit` | ✅ | ✅ |
+| External Conflict Resolver, Trilingual UI, Themes, In-App Auto-Updater | ✅ | ✅ |
+| Conflict Radar, Pre-Commit Guard, Multi-Task Custom Changelists | ✅ | Hidden |
+| Blame Heatmap, Incremental Patch Export, Cross-Branch Compare, 3-Way Code Editor | ✅ | Hidden |
+| Branch / Tag / Switch / Merge, Locks, Menu Bar Monitor & Background Polling | ✅ | Hidden |
 
 ## Screenshots
 
-| Dark Mode (Liquid Glass) | Light Mode (Liquid Glass) |
+| Dark Mode (Multi-Task Changelist + Word Diff + `ignore-on-commit`) | Light Mode (Compact Tree + Tri-State Folder Checkboxes + Word Diff) |
 | :---: | :---: |
-| ![Dark Mode: Changes, Side-by-Side Diff & ignore-on-commit](docs/screenshots/changes-diff.png) | ![Light Mode: Changes, Side-by-Side Diff & ignore-on-commit](docs/screenshots/changes-diff-light.png) |
+| ![Dark Mode: Working Copy, Changelists & Word Diff](docs/screenshots/en/changes-diff.png) | ![Light Mode: Compact Directory Tree & Word Diff](docs/screenshots/en/changes-diff-light.png) |
 
-| Built-in Conflict Editor (3-Way Highlighting & Per-Hunk Merge) | Commit Log & Incremental Patch Package Export |
+| Pre-Update Conflict Radar (Likely Conflicts + Local vs. HEAD Diff + Pull Safe Only) | Built-In 3-Way Conflict Merge Editor (Highlighting + Per-Hunk Merge) |
 | :---: | :---: |
-| ![Built-in Conflict Merge Editor](docs/screenshots/conflict-editor.png) | ![Commit Log & Incremental Patch Export](docs/screenshots/log-history.png) |
+| ![Pre-Update Conflict Radar](docs/screenshots/en/conflict-radar.png) | ![Built-In 3-Way Conflict Merge Editor](docs/screenshots/en/conflict-editor.png) |
 
-**Repo Browser (UTF-8 / Non-ASCII URL Decoding)**
+| Line-by-Line Annotation (`svn blame` Heatmap + `rN-1` Step-Back) | Commit Log & One-Click Incremental Patch Package Export |
+| :---: | :---: |
+| ![Line-by-Line Blame Heatmap](docs/screenshots/en/blame-heatmap.png) | ![Commit Log & Incremental Patch Export](docs/screenshots/en/log-history.png) |
 
-![Repo Browser](docs/screenshots/repo-browser.png)
+**Remote Repo Browser (UTF-8 Path Decoding + Custom Bookmark Aliases)**
+
+![Remote Repo Browser](docs/screenshots/en/repo-browser.png)
+
+## Keyboard Shortcuts
+
+| Shortcut | Action | Shortcut | Action |
+| :---: | :--- | :---: | :--- |
+| `⌘ U` | SVN Update Working Copy | `⌘ ↩` | Commit Checked Changes |
+| `⌘ R` | Refresh Status | `⇧ ⌘ L` | Toggle Full / Lite Mode |
+| `⌘ N` | Checkout Repository | `⌘ O` | Open Local Working Copy |
+| `⌘ B` | Open Repo Browser | `⌘ 0` | Show Main Window |
+| `⌘ ,` | Open Settings | `⌘ ?` | Open Help Center & FAQ |
 
 ## Requirements
 
-- macOS 14.0 (Sonoma) or later (native Liquid Glass activates automatically on macOS 26/27)
-- Subversion CLI (`brew install subversion`)
-- To build from source: Xcode or macOS Command Line Tools (`xcode-select --install`)
+- **macOS 14.0 (Sonoma) or later** (native Liquid Glass activates automatically on macOS 26/27)
+- **Subversion CLI**: `brew install subversion`
+- **Build from source**: Xcode or macOS Command Line Tools (`xcode-select --install`)
 
 ## Download & Install
 
@@ -67,26 +112,41 @@ A free, lightweight, native macOS Subversion (SVN) client built with SwiftUI —
 
 1. Download the latest `TrunkSVN-v*-macOS-arm64.zip` from [GitHub Releases](https://github.com/KarlexYan/TrunkSVN/releases/latest).
 2. Unzip and move `TrunkSVN.app` into `/Applications`.
-3. Because open-source builds are not notarized with a paid Apple Developer account, clear the quarantine attribute before the first launch:
+3. Because free open-source builds are not notarized with a paid Apple Developer account, clear the quarantine attribute once before first launch:
 
 ```bash
 xattr -cr /Applications/TrunkSVN.app
 ```
 
-> **Tip**: After launching, open **Settings → Credentials** and click **Set Up Local Signing…** once so macOS Login Keychain keeps trusting TrunkSVN across future updates without repeated password prompts.
+> **Tip**: After launching, open **Settings (`⌘,`) → Credentials** and click **Set Up Local Signing…** once so macOS Login Keychain trusts TrunkSVN across future upgrades without repeated password prompts.
 
 ### Option 2: Build from Source (Apple Silicon & Intel Mac)
 
 ```bash
-# Run core SVNKit smoke tests against a temporary local repository
+git clone https://github.com/KarlexYan/TrunkSVN.git
+cd TrunkSVN
+
+# 1. Run all 16 end-to-end SVNKit smoke tests against a temporary svnadmin repo
 swift run SVNKitSmoke
 
-# Build & sign dist/TrunkSVN.app (includes app icon & Finder Sync Extension)
+# 2. Build & sign dist/TrunkSVN.app (AppIcon, Finder Sync Extension & signing)
 chmod +x scripts/build_app.sh
 ./scripts/build_app.sh
 
-# Install to /Applications
+# 3. Install to /Applications
 cp -R dist/TrunkSVN.app /Applications/
+```
+
+## Architecture
+
+```text
+TrunkSVN/
+├── Sources/
+│   ├── SVNKit/              # Standalone SwiftPM core: svn CLI wrapper, XML parsers, Keychain, word-level diff, compact tree, pre-commit guard, patch export, trilingual L10n
+│   ├── TrunkSVN/            # Native SwiftUI + AppKit macOS app (Full/Lite modes, Liquid Glass, Conflict Radar, 3-Way Editor, Blame Heatmap, Help Center)
+│   ├── TrunkSVNFinderSync/  # Sandboxed Finder Sync Extension (Retina vector overlay badges, adaptive Light/Dark context menu)
+│   └── SVNKitSmoke/         # 16 end-to-end smoke tests using temporary local svnadmin repositories
+└── scripts/                 # build_app.sh (icon generation, bundling & signing) & release.sh (automated GitHub Releases)
 ```
 
 ## Roadmap
@@ -94,6 +154,11 @@ cp -R dist/TrunkSVN.app /Applications/
 - [ ] Local Stash / Shelf (Git-stash style) and `.patch` / `.diff` export & apply
 - [ ] External third-party Diff / Merge tool integration (Beyond Compare, Kaleidoscope, FileMerge)
 - [ ] Homebrew Cask formula
+
+## Contributing & Security
+
+- Issues and pull requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+- See [SECURITY.md](SECURITY.md) for our local-first privacy architecture and security reporting policy.
 
 ## License
 

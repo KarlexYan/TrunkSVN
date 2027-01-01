@@ -1,0 +1,33 @@
+name: Bug Report / 问题反馈
+description: Report a bug or unexpected behavior in TrunkSVN / 反馈 Bug 或异常行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: TrunkSVN Version / 软件版本
+      placeholder: e.g. v1.0.0-rc.1
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: macOS & SVN Version / 系统与 SVN 版本
+      placeholder: e.g. macOS 15.4 (Apple Silicon), svn 1.14.5 (Homebrew)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述
+      description: Clear description of the bug and steps to reproduce. Please redact private server IPs, credentials, or internal URLs.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Message or Screenshot / 报错信息或截图
+      description: Paste any svn error codes (e.g. E120171, E155004) or screenshots if helpful.
+    validations:
+      required: false
