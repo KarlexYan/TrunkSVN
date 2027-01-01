@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/KarlexYan/TrunkSVN/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/KarlexYan/TrunkSVN?include_prereleases&style=flat-square&color=0a84ff"></a>
+  <a href="https://github.com/KarlexYan/TrunkSVN/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/KarlexYan/TrunkSVN/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/macOS-14%2B%20%7C%20Liquid%20Glass%2026%2F27-007aff?style=flat-square&logo=apple&logoColor=white">
   <img alt="Swift" src="https://img.shields.io/badge/SwiftUI-Zero%20Dependencies-f05138?style=flat-square&logo=swift&logoColor=white">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL%20v3-34c759?style=flat-square"></a>

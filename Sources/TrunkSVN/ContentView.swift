@@ -452,11 +452,15 @@ struct ContentView: View {
                 action: { model.selection = .repoBrowser(nil) }
             )
         }
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             GlassEffectContainer(spacing: 14) { cards }
         } else {
             cards
         }
+        #else
+        cards
+        #endif
     }
 
     private var statusPillBar: some View {
@@ -759,6 +763,7 @@ extension View {
 
     @ViewBuilder
     func liquidGlass<S: Shape>(_ shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             self.glassEffect(Self.makeGlass(interactive: interactive, tint: tint), in: shape)
         } else {
@@ -766,8 +771,14 @@ extension View {
                 .background(.ultraThinMaterial, in: shape)
                 .overlay(shape.stroke(Color.primary.opacity(0.10), lineWidth: 1))
         }
+        #else
+        self
+            .background(.ultraThinMaterial, in: shape)
+            .overlay(shape.stroke(Color.primary.opacity(0.10), lineWidth: 1))
+        #endif
     }
 
+    #if compiler(>=6.2)
     @available(macOS 26.0, *)
     private static func makeGlass(interactive: Bool, tint: Color?) -> Glass {
         var g: Glass = .regular
@@ -775,6 +786,7 @@ extension View {
         if interactive { g = g.interactive() }
         return g
     }
+    #endif
 }
 
 extension Notification.Name {

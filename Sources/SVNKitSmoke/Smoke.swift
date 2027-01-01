@@ -33,10 +33,21 @@ struct Smoke {
         try fm.createDirectory(atPath: base, withIntermediateDirectories: true)
         defer { try? fm.removeItem(atPath: base) }
         let repo = base + "/repo"
-        try sh("/opt/homebrew/bin/svnadmin", "create", repo)
+        guard let svn = SVNConfig.locateSVN() else { throw SVNError.svnNotFound }
+        let svnDir = (svn as NSString).deletingLastPathComponent
+        let svnadminCandidates = [
+            svnDir + "/svnadmin",
+            "/opt/homebrew/bin/svnadmin",
+            "/usr/local/bin/svnadmin",
+            "/opt/local/bin/svnadmin",
+            "/usr/bin/svnadmin",
+        ]
+        guard let svnadmin = svnadminCandidates.first(where: { fm.isExecutableFile(atPath: $0) }) else {
+            throw SVNError.launchFailed("svnadmin not found")
+        }
+        try sh(svnadmin, "create", repo)
         // 允许改 revprop 无关紧要；锁需要用户名，file:// 下 svn 使用系统用户名
         let root = "file://" + repo
-        guard let svn = SVNConfig.locateSVN() else { throw SVNError.svnNotFound }
         let c = SVNClient(config: SVNConfig(svnPath: svn))
 
         print("版本：\(try await c.version())")
