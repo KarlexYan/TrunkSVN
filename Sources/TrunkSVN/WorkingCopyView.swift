@@ -326,10 +326,12 @@ struct WorkingCopyView: View {
             .fixedSize()
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            Button { sheet = .conflictRadar } label: {
-                Label(L("冲突雷达", "Conflict Radar"), systemImage: "antenna.radiowaves.left.and.right")
+            if !model.isLiteMode {
+                Button { sheet = .conflictRadar } label: {
+                    Label(L("冲突雷达", "Conflict Radar"), systemImage: "antenna.radiowaves.left.and.right")
+                }
+                .help(L("更新前预览远程改动与预计冲突（冲突雷达）", "Pre-update preview & conflict radar"))
             }
-            .help(L("更新前预览远程改动与预计冲突（冲突雷达）", "Pre-update preview & conflict radar"))
 
             Button { Task { await WCActions.update(wc, ops: ops) } } label: {
                 Label(L("更新", "Update"), systemImage: "arrow.down.circle")
@@ -345,7 +347,9 @@ struct WorkingCopyView: View {
                 .help(L("刷新状态 (⌘R)", "Refresh Status (⌘R)"))
 
             Menu {
-                Button(L("更新前预览（冲突雷达）…", "Pre-Update Preview (Conflict Radar)…")) { sheet = .conflictRadar }
+                if !model.isLiteMode {
+                    Button(L("更新前预览（冲突雷达）…", "Pre-Update Preview (Conflict Radar)…")) { sheet = .conflictRadar }
+                }
                 Button(L("更新到版本…", "Update to Revision…")) { sheet = .updateTo }
                 Button(L("显示日志（新窗口）", "Show Log (New Window)")) {
                     openWindow(value: LogTarget(target: wc.path, title: ref.name, wcPath: wc.path))
@@ -353,14 +357,16 @@ struct WorkingCopyView: View {
                 Button(L("仓库浏览器", "Repo Browser")) {
                     model.selection = .repoBrowser(wc.info?.url)
                 }
-                Divider()
-                Button(L("切换（Switch）…", "Switch…")) { sheet = .switchTo }
-                Button(L("合并（Merge）…", "Merge…")) { sheet = .merge }
-                Button(L("创建分支/标签…", "Branch / Tag…")) { sheet = .branchTag }
-                Button(L("重定位仓库地址（Relocate）…", "Relocate…")) { sheet = .relocate }
+                if !model.isLiteMode {
+                    Divider()
+                    Button(L("切换（Switch）…", "Switch…")) { sheet = .switchTo }
+                    Button(L("合并（Merge）…", "Merge…")) { sheet = .merge }
+                    Button(L("创建分支/标签…", "Branch / Tag…")) { sheet = .branchTag }
+                }
                 Divider()
                 Button(L("清理（Cleanup）…", "Cleanup…")) { sheet = .cleanup }
                 Button(L("属性（svn:ignore / externals）…", "Properties (svn:ignore / externals)…")) { sheet = .properties }
+                Button(L("重定位仓库地址（Relocate）…", "Relocate…")) { sheet = .relocate }
                 Button(L("导出…", "Export…")) { Task { await WCActions.export(wc, ops: ops) } }
                 Divider()
                 Button(L("在 Finder 中显示", "Reveal in Finder")) { Shell.revealInFinder(wc.path) }
@@ -376,6 +382,7 @@ struct WorkingCopyView: View {
 struct WCHeader: View {
     let wc: WorkingCopyModel
     var onOpenRadar: (() -> Void)?
+    @Environment(AppModel.self) private var model
     @Environment(WorkspaceMonitor.self) private var monitor
 
     var body: some View {
@@ -388,7 +395,7 @@ struct WCHeader: View {
                 Text(wc.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
-            if incoming > 0, let onOpenRadar {
+            if !model.isLiteMode, incoming > 0, let onOpenRadar {
                 Button(action: onOpenRadar) {
                     Label(L("↓\(incoming) 待更新 · 冲突雷达", "↓\(incoming) Incoming · Radar"),
                           systemImage: "antenna.radiowaves.left.and.right")

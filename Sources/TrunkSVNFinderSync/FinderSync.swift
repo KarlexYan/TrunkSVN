@@ -7,6 +7,7 @@ private struct StatusSnapshot: Decodable {
     var ignored: [String]
     var unversionedDirs: [String]
     var language: String
+    var liteMode: Bool?
     var revision: Int
 }
 
@@ -17,7 +18,7 @@ final class FinderSync: FIFinderSync {
     private static let statusNotification = Notification.Name("io.github.trunksvn.statusUpdated")
 
     private let lock = NSLock()
-    private var snapshot = StatusSnapshot(roots: [], exact: [:], ignored: [], unversionedDirs: [], language: "zh-Hans", revision: -1)
+    private var snapshot = StatusSnapshot(roots: [], exact: [:], ignored: [], unversionedDirs: [], language: "zh-Hans", liteMode: false, revision: -1)
     private var observedItems: Set<URL> = []
     private var lastTriggerTime: Date = .distantPast
     private var pollTimer: Timer?
@@ -229,18 +230,24 @@ final class FinderSync: FIFinderSync {
         sub.addItem(makeItem(t("还原…", "還原…", "Revert…"), cmd: "revert", paths: paths, symbol: "arrow.uturn.backward", isDark: isDark))
         sub.addItem(makeItem(t("删除…", "刪除…", "Delete…"), cmd: "delete", paths: paths, symbol: "trash", isDark: isDark))
 
-        if hasVersionedFile || (hasFile && !hasDir) {
+        let isLite = snap.liteMode ?? false
+
+        if !isLite && (hasVersionedFile || (hasFile && !hasDir)) {
             sub.addItem(.separator())
             sub.addItem(makeItem(t("获取锁…", "取得鎖…", "Get Lock…"), cmd: "lock", paths: paths, symbol: "lock", isDark: isDark))
             sub.addItem(makeItem(t("释放锁", "釋放鎖", "Release Lock"), cmd: "unlock", paths: paths, symbol: "lock.open", isDark: isDark))
         }
 
         sub.addItem(.separator())
-        sub.addItem(makeItem(t("创建分支 / 标签…", "建立分支 / 標籤…", "Branch / Tag…"), cmd: "branch", paths: [paths[0]], symbol: "arrow.triangle.branch", isDark: isDark))
-        sub.addItem(makeItem(t("切换分支…", "切換分支…", "Switch…"), cmd: "switch", paths: [paths[0]], symbol: "arrow.left.arrow.right", isDark: isDark))
-        sub.addItem(makeItem(t("合并…", "合併…", "Merge…"), cmd: "merge", paths: [paths[0]], symbol: "arrow.triangle.merge", isDark: isDark))
+        if !isLite {
+            sub.addItem(makeItem(t("创建分支 / 标签…", "建立分支 / 標籤…", "Branch / Tag…"), cmd: "branch", paths: [paths[0]], symbol: "arrow.triangle.branch", isDark: isDark))
+            sub.addItem(makeItem(t("切换分支…", "切換分支…", "Switch…"), cmd: "switch", paths: [paths[0]], symbol: "arrow.left.arrow.right", isDark: isDark))
+            sub.addItem(makeItem(t("合并…", "合併…", "Merge…"), cmd: "merge", paths: [paths[0]], symbol: "arrow.triangle.merge", isDark: isDark))
+        }
         sub.addItem(makeItem(t("清理…", "清理…", "Cleanup…"), cmd: "cleanup", paths: [paths[0]], symbol: "sparkles", isDark: isDark))
-        sub.addItem(makeItem(t("重定位…", "重定位…", "Relocate…"), cmd: "relocate", paths: [paths[0]], symbol: "link", isDark: isDark))
+        if !isLite {
+            sub.addItem(makeItem(t("重定位…", "重定位…", "Relocate…"), cmd: "relocate", paths: [paths[0]], symbol: "link", isDark: isDark))
+        }
         sub.addItem(.separator())
         sub.addItem(makeItem(t("仓库浏览器", "倉庫瀏覽器", "Repo Browser"), cmd: "repoBrowser", paths: [paths[0]], symbol: "globe", isDark: isDark))
         sub.addItem(makeItem(t("检出新仓库…", "檢出新倉庫…", "Checkout…"), cmd: "checkout", paths: [], symbol: "square.and.arrow.down", isDark: isDark))

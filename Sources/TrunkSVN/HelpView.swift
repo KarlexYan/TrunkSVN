@@ -77,7 +77,7 @@ struct HelpView: View {
             case .maintenanceAndAuth:
                 return "清理 cleanup 锁 lock steal break 重定位 relocate 换ip tls 1.0 1.1 ssl 证书 certificate 钥匙串 keychain 弹窗 本机签名 codesign"
             case .shortcutsAndFinder:
-                return "快捷键 shortcut 更新 新版本 github 检查更新 update finder 访达 扩展 extension 右键菜单 状态栏 menubar 外观 主题 语言"
+                return "快捷键 shortcut 精简模式 lite mode 完整模式 idea 伴侣 更新 新版本 github 检查更新 update finder 访达 扩展 extension 右键菜单 状态栏 menubar 外观 主题 语言"
             }
         }
     }
@@ -431,6 +431,7 @@ struct HelpView: View {
                 shortcutRow("⌘ U", L("SVN 更新当前工作副本", "SVN Update Working Copy"))
                 shortcutRow("⌘ R", L("刷新当前状态", "Refresh Status"))
                 shortcutRow("⌘ ↩", L("提交已勾选的改动", "Commit Checked Changes"))
+                shortcutRow("⇧ ⌘ L", L("在「精简模式 (IDEA 伴侣)」与「完整模式」间实时切换", "Toggle Lite Mode (IDE Companion) / Full Mode"))
                 shortcutRow("⌘ ,", L("打开偏好设置", "Open Settings"))
                 shortcutRow("⌘ ?", L("打开本帮助文档", "Open Help Center"))
             }
@@ -438,7 +439,8 @@ struct HelpView: View {
             HelpCard(title: L("Finder 扩展与顶部状态栏图标", "Finder Extension & Menu Bar Monitor")) {
                 bullet(L("启用 Finder 扩展：在「设置 → 通用 → Finder 扩展」点「一键启用扩展」，或前往 macOS 系统设置 → 通用 → 登录项与扩展 → 文件提供程序/访达扩展 勾选 TrunkSVN。", "Enable Finder Extension in Settings → General (or macOS System Settings → Extensions → Finder)."))
                 bullet(L("避免冲突：若之前装过 SnailSVN / Cornerstone 等其他 SVN 访达扩展，建议只保留勾选 TrunkSVN，以免角标互相覆盖。", "Avoid conflicts: disable other SVN Finder extensions (such as SnailSVN) so overlay badges do not clash."))
-                bullet(L("状态栏监控图标开关：如果不想在屏幕顶部菜单栏常驻 TrunkSVN 图标，可在「设置 → 通用」直接关闭「在顶部状态栏显示监控图标」，实时生效。", "Menu Bar toggle: show or hide the top menu bar icon anytime in Settings → General."))
+                bullet(L("精简模式（IDEA 伴侣模式，⇧⌘L）：如果你的主力代码操作在 IntelliJ IDEA 中完成，可在「设置 → 通用」或菜单栏「TrunkSVN」一键切换为「精简模式」——仅保留更新/提交/还原/日志/清理、Finder 扩展、仓库浏览器、压缩目录树、词级 Diff、ignore-on-commit 与外部编辑器解冲突，自动隐藏冲突雷达、防呆安检、自定义分组、Blame、增量包、分支合并、锁管理与状态栏常驻监控；随时可无损切回完整模式。", "Lite Mode (IDE Companion, ⇧⌘L): Toggle in Settings → General or the TrunkSVN menu to streamline the UI down to core SVN actions, Finder extension, Repo Browser, Compact Tree, Word Diff, ignore-on-commit, and external conflict resolution while hiding advanced workbench features and menu bar monitoring."))
+                bullet(L("状态栏监控图标开关：完整模式下如果不想在屏幕顶部菜单栏常驻 TrunkSVN 图标，可在「设置 → 通用」直接关闭「在顶部状态栏显示监控图标」，实时生效。", "Menu Bar toggle: show or hide the top menu bar icon anytime in Settings → General."))
                 bullet(L("软件内自动检查更新：TrunkSVN 会自动检查 GitHub 最新 Release（有新版时在顶部提示并提供一键下载与更新日志），也可随时从菜单栏「TrunkSVN → 检查更新…」或「设置 → 通用 → 软件更新」手动检测。", "In-app GitHub updates: TrunkSVN checks GitHub Releases automatically and also supports manual checks from TrunkSVN → Check for Updates… or Settings → General."))
             }
         }

@@ -235,6 +235,34 @@ struct OnboardingGuideView: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+
+            // 选择工作模式（完整 vs 精简 IDEA 伴侣）
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(L("选择你的工作模式（随时可按 ⇧⌘L 切换）", "Choose Your Workspace Mode (toggle anytime with ⇧⌘L)"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                Picker("", selection: Bindable(model).interfaceMode) {
+                    ForEach(InterfaceMode.allCases) { m in
+                        Text(m.displayName).tag(m)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                Text(model.isLiteMode
+                     ? L("精简模式：专为主要在 IDEA 里操作 SVN 的开发者设计，只保留基础提交/更新/日志/清理、Finder 扩展、仓库浏览器、树形视图、词级 Diff 与 ignore-on-commit。",
+                         "Lite Mode: streamlined for IntelliJ IDEA users — keeps core SVN operations, Finder extension, Repo Browser, Compact Tree, Word Diff, and ignore-on-commit.")
+                     : L("完整模式：启用全部工作台功能（冲突雷达、防呆安检、自定义变更列表、Blame 追溯、增量变更包、跨分支对比、内置冲突编辑器与状态栏监控）。",
+                         "Full Mode: enables all workbench tools including Conflict Radar, Pre-Commit Guard, custom changelists, Blame, patch export, and menu bar monitoring."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         }
     }
 

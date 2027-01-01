@@ -54,6 +54,7 @@ public struct GitHubReleaseInfo: Sendable, Equatable {
     public var downloadURL: URL?
     public var assetName: String?
     public var assetSize: Int64?
+    public var isPrerelease: Bool
 
     public init(
         tagName: String,
@@ -64,7 +65,8 @@ public struct GitHubReleaseInfo: Sendable, Equatable {
         publishedAt: Date? = nil,
         downloadURL: URL? = nil,
         assetName: String? = nil,
-        assetSize: Int64? = nil
+        assetSize: Int64? = nil,
+        isPrerelease: Bool = false
     ) {
         self.tagName = tagName
         self.version = version
@@ -75,11 +77,13 @@ public struct GitHubReleaseInfo: Sendable, Equatable {
         self.downloadURL = downloadURL
         self.assetName = assetName
         self.assetSize = assetSize
+        self.isPrerelease = isPrerelease
     }
 }
 
 public enum GitHubUpdateError: LocalizedError {
     case httpStatus(Int)
+    case noPublishedRelease
     case invalidPayload
 
     public var errorDescription: String? {
@@ -87,8 +91,13 @@ public enum GitHubUpdateError: LocalizedError {
         case .httpStatus(403):
             return L10n.t("GitHub API 请求达到频率限制，请稍后再试或直接访问 Releases 页面。",
                           "GitHub API rate limit reached. Please try again later or open the Releases page directly.")
+        case .httpStatus(404):
+            return L10n.t("未找到可访问的公开 Release（HTTP 404）：仓库可能仍为私有状态，或尚未发布公开版本。",
+                          "No accessible public release found (HTTP 404): the repository may still be private or has no published release yet.")
         case .httpStatus(let code):
             return L10n.t("检查更新失败（HTTP \(code)）。", "Update check failed (HTTP \(code)).")
+        case .noPublishedRelease:
+            return L10n.t("仓库尚未发布任何公开版本。", "No published release is available yet.")
         case .invalidPayload:
             return L10n.t("无法解析 GitHub Release 响应数据。", "Unable to parse GitHub Release metadata.")
         }
@@ -108,21 +117,20 @@ public enum GitHubUpdateClient {
         let body: String?
         let html_url: String
         let published_at: String?
+        let draft: Bool?
+        let prerelease: Bool?
         let assets: [Asset]?
     }
 
-    public static func fetchLatest(owner: String = "KarlexYan", repo: String = "TrunkSVN") async throws -> GitHubReleaseInfo {
-        let url = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/releases/latest")!
+    private static func makeRequest(url: URL) -> URLRequest {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         req.setValue("TrunkSVN-App", forHTTPHeaderField: "User-Agent")
+        return req
+    }
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw GitHubUpdateError.httpStatus(http.statusCode)
-        }
-        let decoded = try JSONDecoder().decode(APIRelease.self, from: data)
+    private static func mapRelease(_ decoded: APIRelease) throws -> GitHubReleaseInfo {
         guard let htmlURL = URL(string: decoded.html_url) else {
             throw GitHubUpdateError.invalidPayload
         }
@@ -142,7 +150,39 @@ public enum GitHubUpdateClient {
             publishedAt: SVNDate.parse(decoded.published_at),
             downloadURL: bestAsset.flatMap { URL(string: $0.browser_download_url) },
             assetName: bestAsset?.name,
-            assetSize: bestAsset?.size
+            assetSize: bestAsset?.size,
+            isPrerelease: decoded.prerelease ?? false
         )
+    }
+
+    /// 优先查 `/releases/latest`；若返回 404（例如仓库只发过 pre-release），自动兜底查 `/releases` 列表取最高非草稿版本
+    public static func fetchLatest(owner: String = "KarlexYan", repo: String = "TrunkSVN") async throws -> GitHubReleaseInfo {
+        let latestURL = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/releases/latest")!
+        let (data, resp) = try await URLSession.shared.data(for: makeRequest(url: latestURL))
+        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+
+        if (200...299).contains(statusCode) {
+            let decoded = try JSONDecoder().decode(APIRelease.self, from: data)
+            return try mapRelease(decoded)
+        }
+
+        if statusCode == 404 {
+            let listURL = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/releases?per_page=10")!
+            let (listData, listResp) = try await URLSession.shared.data(for: makeRequest(url: listURL))
+            let listStatus = (listResp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(listStatus) else {
+                throw GitHubUpdateError.httpStatus(listStatus)
+            }
+            let releases = try JSONDecoder().decode([APIRelease].self, from: listData)
+            let published = try releases
+                .filter { $0.draft != true }
+                .map(mapRelease)
+            guard let best = published.max(by: { AppVersion($0.version) < AppVersion($1.version) }) else {
+                throw GitHubUpdateError.noPublishedRelease
+            }
+            return best
+        }
+
+        throw GitHubUpdateError.httpStatus(statusCode)
     }
 }

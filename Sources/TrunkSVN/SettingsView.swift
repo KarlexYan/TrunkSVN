@@ -34,6 +34,23 @@ struct SettingsView: View {
 
     private var generalTab: some View {
         Form {
+            Section(L("界面模式 / Workspace Mode", "Workspace Mode")) {
+                Picker(L("工作模式", "Mode"), selection: Bindable(model).interfaceMode) {
+                    ForEach(InterfaceMode.allCases) { m in
+                        Text(m.displayName).tag(m)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text(model.isLiteMode
+                     ? L("精简模式（⇧⌘L 可随时切换）：只保留核心提交/更新/还原/日志/清理、Finder 扩展、仓库浏览器、压缩目录树、词级 Diff、ignore-on-commit 与外部编辑器解冲突；自动隐藏冲突雷达、防呆安检、自定义分组、Blame、增量包、跨分支对比、分支合并、锁管理及顶部状态栏常驻监控。",
+                         "Lite Mode (⇧⌘L to toggle anytime): keeps core SVN operations, Finder extension, Repo Browser, Compact Tree, Word Diff, ignore-on-commit, and external conflict resolution; hides Conflict Radar, Pre-Commit Guard, custom changelists, Blame, patch export, branch/merge/locks, and menu bar monitoring.")
+                     : L("完整模式（⇧⌘L 可随时切换）：展示全部进阶工具与工作台功能。如果日常代码操作主要在 IDEA 内完成，可切换为「精简模式」获得更纯粹的界面。",
+                         "Full Mode (⇧⌘L to toggle anytime): shows all advanced tools. Switch to Lite Mode if you perform most daily operations inside IntelliJ IDEA."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section(L("外观与语言 / Appearance & Language", "Appearance & Language")) {
                 Picker(L("外观主题", "Appearance"), selection: Bindable(model).theme) {
                     ForEach(AppTheme.allCases) { t in
@@ -51,8 +68,10 @@ struct SettingsView: View {
                     model.bumpRefresh()
                 }
 
-                Toggle(L("在顶部状态栏显示监控图标", "Show monitor icon in menu bar"),
-                       isOn: Bindable(model).showMenuBarIcon)
+                if !model.isLiteMode {
+                    Toggle(L("在顶部状态栏显示监控图标", "Show monitor icon in menu bar"),
+                           isOn: Bindable(model).showMenuBarIcon)
+                }
             }
 
             Section(L("外部编辑器", "External Editor")) {
@@ -92,7 +111,7 @@ struct SettingsView: View {
                        isOn: Bindable(model).allowLegacyTLS)
             }
 
-            Section(L("日志与监控", "Log & Monitor")) {
+            Section(model.isLiteMode ? L("日志", "Log") : L("日志与监控", "Log & Monitor")) {
                 Picker(L("日志每次加载条数", "Log Page Size"), selection: Bindable(model).logPageSize) {
                     Text("50").tag(50)
                     Text("100").tag(100)
@@ -100,20 +119,22 @@ struct SettingsView: View {
                     Text("500").tag(500)
                 }
 
-                Picker(L("后台静默检查远程更新", "Background Remote Check"), selection: Bindable(model).monitorIntervalMinutes) {
-                    Text(L("关闭", "Off")).tag(0)
-                    Text(L("每 5 分钟", "Every 5 min")).tag(5)
-                    Text(L("每 10 分钟", "Every 10 min")).tag(10)
-                    Text(L("每 30 分钟", "Every 30 min")).tag(30)
-                    Text(L("每 60 分钟", "Every 60 min")).tag(60)
-                }
-                .onChange(of: model.monitorIntervalMinutes) { _, _ in
-                    monitor.restartTimer()
-                }
+                if !model.isLiteMode {
+                    Picker(L("后台静默检查远程更新", "Background Remote Check"), selection: Bindable(model).monitorIntervalMinutes) {
+                        Text(L("关闭", "Off")).tag(0)
+                        Text(L("每 5 分钟", "Every 5 min")).tag(5)
+                        Text(L("每 10 分钟", "Every 10 min")).tag(10)
+                        Text(L("每 30 分钟", "Every 30 min")).tag(30)
+                        Text(L("每 60 分钟", "Every 60 min")).tag(60)
+                    }
+                    .onChange(of: model.monitorIntervalMinutes) { _, _ in
+                        monitor.restartTimer()
+                    }
 
-                Toggle(L("发现远程新提交时发送 macOS 系统通知", "Send macOS notification on new remote commits"),
-                       isOn: Bindable(model).notifyOnRemoteChanges)
-                    .disabled(model.monitorIntervalMinutes == 0)
+                    Toggle(L("发现远程新提交时发送 macOS 系统通知", "Send macOS notification on new remote commits"),
+                           isOn: Bindable(model).notifyOnRemoteChanges)
+                        .disabled(model.monitorIntervalMinutes == 0)
+                }
             }
 
             Section(L("Finder 扩展（右键菜单与状态角标）", "Finder Extension (Context Menu & Badges)")) {
@@ -153,32 +174,34 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section(L("提交前防呆安检 (Pre-Commit Guard)", "Pre-Commit Guard")) {
-                Toggle(L("提交前自动扫描勾选文件风险", "Scan checked files for risks before committing"),
-                       isOn: Bindable(model).preCommitGuardEnabled)
+            if !model.isLiteMode {
+                Section(L("提交前防呆安检 (Pre-Commit Guard)", "Pre-Commit Guard")) {
+                    Toggle(L("提交前自动扫描勾选文件风险", "Scan checked files for risks before committing"),
+                           isOn: Bindable(model).preCommitGuardEnabled)
 
-                if model.preCommitGuardEnabled {
-                    Toggle(L("拦截残留冲突标记（<<<<<<< / ======= / >>>>>>>）", "Block unresolved conflict markers (<<<<<<< / >>>>>>>)"),
-                           isOn: Bindable(model).guardConflictMarkers)
-                    Toggle(L("提醒疑似密钥与本地私有配置（.env / *.key / local.properties 等）", "Warn on secrets & local-only configs (.env, *.key, local.properties)"),
-                           isOn: Bindable(model).guardSensitiveFiles)
-                    HStack {
-                        Toggle(L("提醒超大文件", "Warn on large files"),
-                               isOn: Bindable(model).guardLargeFiles)
-                        Spacer()
-                        Picker("", selection: Bindable(model).guardLargeFileMB) {
-                            Text("5 MB").tag(5)
-                            Text("10 MB").tag(10)
-                            Text("20 MB").tag(20)
-                            Text("50 MB").tag(50)
-                            Text("100 MB").tag(100)
+                    if model.preCommitGuardEnabled {
+                        Toggle(L("拦截残留冲突标记（<<<<<<< / ======= / >>>>>>>）", "Block unresolved conflict markers (<<<<<<< / >>>>>>>)"),
+                               isOn: Bindable(model).guardConflictMarkers)
+                        Toggle(L("提醒疑似密钥与本地私有配置（.env / *.key / local.properties 等）", "Warn on secrets & local-only configs (.env, *.key, local.properties)"),
+                               isOn: Bindable(model).guardSensitiveFiles)
+                        HStack {
+                            Toggle(L("提醒超大文件", "Warn on large files"),
+                                   isOn: Bindable(model).guardLargeFiles)
+                            Spacer()
+                            Picker("", selection: Bindable(model).guardLargeFileMB) {
+                                Text("5 MB").tag(5)
+                                Text("10 MB").tag(10)
+                                Text("20 MB").tag(20)
+                                Text("50 MB").tag(50)
+                                Text("100 MB").tag(100)
+                            }
+                            .labelsHidden()
+                            .frame(width: 96)
+                            .disabled(!model.guardLargeFiles)
                         }
-                        .labelsHidden()
-                        .frame(width: 96)
-                        .disabled(!model.guardLargeFiles)
+                        Toggle(L("提醒常见调试打印语句（System.out.println / console.log / debugger）", "Warn on debug statements (System.out.println / console.log / debugger)"),
+                               isOn: Bindable(model).guardDebugStatements)
                     }
-                    Toggle(L("提醒常见调试打印语句（System.out.println / console.log / debugger）", "Warn on debug statements (System.out.println / console.log / debugger)"),
-                           isOn: Bindable(model).guardDebugStatements)
                 }
             }
 

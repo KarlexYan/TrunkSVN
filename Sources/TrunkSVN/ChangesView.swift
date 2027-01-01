@@ -113,7 +113,7 @@ struct ChangesView: View {
                     }
                     Button(L("全部取消勾选", "Uncheck All")) { wc.checked.removeAll() }
                     let customGroups = customChangelistGroups
-                    if !customGroups.isEmpty {
+                    if !model.isLiteMode && !customGroups.isEmpty {
                         Divider()
                         if !defaultEntries.isEmpty {
                             Button(L("仅勾选：默认变更列表", "Check Only: Default")) {
@@ -131,10 +131,11 @@ struct ChangesView: View {
                         Button(L("展开所有目录", "Expand All Folders")) { collapsedDirs.removeAll() }
                         Button(L("折叠所有目录", "Collapse All Folders")) {
                             var allDirKeys: Set<String> = []
-                            let groups: [(String, [StatusEntry])] =
-                                [(Self.defaultGroupKey, defaultEntries)]
-                                + customChangelistGroups.map { ($0.groupKey, $0.entries) }
-                                + [(Self.ignoredGroupKey, ignoredOnCommitEntries)]
+                            let groups: [(String, [StatusEntry])] = model.isLiteMode
+                                ? [(Self.defaultGroupKey, regularEntries), (Self.ignoredGroupKey, ignoredOnCommitEntries)]
+                                : [(Self.defaultGroupKey, defaultEntries)]
+                                    + customChangelistGroups.map { ($0.groupKey, $0.entries) }
+                                    + [(Self.ignoredGroupKey, ignoredOnCommitEntries)]
                             for (gk, list) in groups where !list.isEmpty {
                                 for item in ChangeTreeBuilder.build(from: list, collapsedDirs: []) {
                                     if case .folder(let f) = item {
@@ -170,7 +171,7 @@ struct ChangesView: View {
                     .onChange(of: wc.checkRemote) { _, _ in Task { await wc.reload(ops) } }
                 Spacer()
                 let ignCount = ignoredOnCommitEntries.count
-                let clCount = customChangelistGroups.count
+                let clCount = model.isLiteMode ? 0 : customChangelistGroups.count
                 let summaryText: String = {
                     var parts = [L("\(regularEntries.count) 项", "\(regularEntries.count) item(s)")]
                     if clCount > 0 {
@@ -229,9 +230,9 @@ struct ChangesView: View {
                     .padding(.vertical, 6)
                 }
 
-                if customGroups.isEmpty {
-                    // 无自定义分组时保持极简视图，不额外多出一层分组标题
-                    groupContent(defaults, groupKey: Self.defaultGroupKey)
+                if model.isLiteMode || customGroups.isEmpty {
+                    // 精简模式或无自定义分组时保持极简视图，不额外多出一层自定义分组标题
+                    groupContent(regular, groupKey: Self.defaultGroupKey)
                 } else {
                     if !defaults.isEmpty {
                         Section {
@@ -465,7 +466,9 @@ struct ChangesView: View {
     }
 
     private func entryMatchesGroup(_ entry: StatusEntry, groupKey: String) -> Bool {
-        if groupKey == Self.defaultGroupKey { return entry.changelist == nil }
+        if groupKey == Self.defaultGroupKey {
+            return model.isLiteMode ? !entry.isIgnoredOnCommit : (entry.changelist == nil)
+        }
         if groupKey == Self.ignoredGroupKey { return entry.isIgnoredOnCommit }
         if groupKey.hasPrefix("cl:") {
             return entry.changelist == String(groupKey.dropFirst(3))
@@ -553,7 +556,7 @@ struct ChangesView: View {
                 Button(L("显示日志", "Show Log")) {
                     openWindow(value: LogTarget(target: first.path, title: first.relativePath, wcPath: wc.path))
                 }
-                if !first.isDirectory && first.item != .added {
+                if !model.isLiteMode && !first.isDirectory && first.item != .added {
                     Button(L("追溯作者 (Blame / Annotate)", "Annotate / Blame")) {
                         openWindow(value: BlameTarget(
                             target: first.path,
@@ -607,42 +610,70 @@ struct ChangesView: View {
                 }
 
                 if !versionedFiles.isEmpty {
-                    let clMenuTitle = versionedFiles.count > 1
-                        ? L("变更列表 (\(versionedFiles.count) 项)", "Changelist (\(versionedFiles.count) items)")
-                        : L("变更列表 (Changelist)", "Changelist")
-                    Menu(clMenuTitle) {
-                        Button(L("新建分组并移入…", "New Changelist…")) {
-                            promptNewChangelist(for: versionedFiles)
-                        }
-                        if !allCustomChangelistNames.isEmpty {
-                            Divider()
-                            ForEach(allCustomChangelistNames, id: \.self) { clName in
-                                let allInGroup = versionedFiles.allSatisfy { $0.changelist == clName }
-                                Button {
-                                    moveToChangelist(clName, files: versionedFiles)
-                                } label: {
-                                    if allInGroup {
-                                        Label(clName, systemImage: "checkmark")
-                                    } else {
-                                        Text(clName)
-                                    }
-                                }
-                                .disabled(allInGroup)
-                            }
-                        }
-                        Divider()
+                    if model.isLiteMode {
+                        // 精简模式保留 B4（ignore-on-commit）直达项，隐藏 C4 多任务自定义分组子菜单
+                        let removeFromIgnoreTargets = versionedFiles.filter(\.isIgnoredOnCommit)
                         if !addToIgnoreOnCommitTargets.isEmpty {
-                            Button(L("提交时忽略 (ignore-on-commit)", "Ignore on Commit (ignore-on-commit)")) {
+                            let title = addToIgnoreOnCommitTargets.count > 1
+                                ? L("提交时忽略 (ignore-on-commit) (\(addToIgnoreOnCommitTargets.count) 项)",
+                                    "Ignore on Commit (\(addToIgnoreOnCommitTargets.count) items)")
+                                : L("提交时忽略 (ignore-on-commit)", "Ignore on Commit (ignore-on-commit)")
+                            Button(title) {
                                 moveToChangelist(StatusEntry.ignoreOnCommitChangelist, files: addToIgnoreOnCommitTargets)
                             }
                         }
-                        let inAnyChangelist = versionedFiles.filter { $0.changelist != nil }
-                        if !inAnyChangelist.isEmpty {
-                            Button(L("移回默认变更列表", "Move to Default Changelist")) {
-                                let ps = inAnyChangelist.map(\.path)
+                        if !removeFromIgnoreTargets.isEmpty {
+                            let title = removeFromIgnoreTargets.count > 1
+                                ? L("移出「提交时忽略」列表 (\(removeFromIgnoreTargets.count) 项)",
+                                    "Remove from Ignore on Commit (\(removeFromIgnoreTargets.count) items)")
+                                : L("移出「提交时忽略」列表", "Remove from Ignore on Commit")
+                            Button(title) {
+                                let ps = removeFromIgnoreTargets.map(\.path)
                                 Task {
                                     if await ops.quick({ try await $0.changelistRemove(ps) }) {
                                         await wc.reload(ops)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let clMenuTitle = versionedFiles.count > 1
+                            ? L("变更列表 (\(versionedFiles.count) 项)", "Changelist (\(versionedFiles.count) items)")
+                            : L("变更列表 (Changelist)", "Changelist")
+                        Menu(clMenuTitle) {
+                            Button(L("新建分组并移入…", "New Changelist…")) {
+                                promptNewChangelist(for: versionedFiles)
+                            }
+                            if !allCustomChangelistNames.isEmpty {
+                                Divider()
+                                ForEach(allCustomChangelistNames, id: \.self) { clName in
+                                    let allInGroup = versionedFiles.allSatisfy { $0.changelist == clName }
+                                    Button {
+                                        moveToChangelist(clName, files: versionedFiles)
+                                    } label: {
+                                        if allInGroup {
+                                            Label(clName, systemImage: "checkmark")
+                                        } else {
+                                            Text(clName)
+                                        }
+                                    }
+                                    .disabled(allInGroup)
+                                }
+                            }
+                            Divider()
+                            if !addToIgnoreOnCommitTargets.isEmpty {
+                                Button(L("提交时忽略 (ignore-on-commit)", "Ignore on Commit (ignore-on-commit)")) {
+                                    moveToChangelist(StatusEntry.ignoreOnCommitChangelist, files: addToIgnoreOnCommitTargets)
+                                }
+                            }
+                            let inAnyChangelist = versionedFiles.filter { $0.changelist != nil }
+                            if !inAnyChangelist.isEmpty {
+                                Button(L("移回默认变更列表", "Move to Default Changelist")) {
+                                    let ps = inAnyChangelist.map(\.path)
+                                    Task {
+                                        if await ops.quick({ try await $0.changelistRemove(ps) }) {
+                                            await wc.reload(ops)
+                                        }
                                     }
                                 }
                             }
@@ -665,17 +696,19 @@ struct ChangesView: View {
             Divider()
 
             if !versionedTargets.isEmpty {
-                let lockTitle = versionedTargets.count > 1
-                    ? L("锁管理 (\(versionedTargets.count) 项)", "Locks (\(versionedTargets.count) items)")
-                    : L("锁管理 (Lock)", "Locks")
-                Menu(lockTitle) {
-                    Button(L("获取锁…", "Get Lock…")) { lockTargets(versionedTargets, steal: false) }
-                    Button(L("强制抢锁 (--force)…", "Steal Lock (--force)…")) { lockTargets(versionedTargets, steal: true) }
-                    if hasLocked {
-                        Divider()
-                        Button(L("释放锁", "Release Lock")) { unlockTargets(versionedTargets, force: false) }
+                if !model.isLiteMode {
+                    let lockTitle = versionedTargets.count > 1
+                        ? L("锁管理 (\(versionedTargets.count) 项)", "Locks (\(versionedTargets.count) items)")
+                        : L("锁管理 (Lock)", "Locks")
+                    Menu(lockTitle) {
+                        Button(L("获取锁…", "Get Lock…")) { lockTargets(versionedTargets, steal: false) }
+                        Button(L("强制抢锁 (--force)…", "Steal Lock (--force)…")) { lockTargets(versionedTargets, steal: true) }
+                        if hasLocked {
+                            Divider()
+                            Button(L("释放锁", "Release Lock")) { unlockTargets(versionedTargets, force: false) }
+                        }
+                        Button(L("强制解锁 (--force)", "Break Lock (--force)")) { unlockTargets(versionedTargets, force: true) }
                     }
-                    Button(L("强制解锁 (--force)", "Break Lock (--force)")) { unlockTargets(versionedTargets, force: true) }
                 }
                 if targets.count == 1 {
                     Button(L("重命名 (SVN Move)…", "Rename (SVN Move)…")) {
@@ -893,15 +926,17 @@ private struct WorkingCopyCommitBox: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(L("提交说明", "Commit Message")).font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 4) {
-                    ForEach(quickPrefixes, id: \.self) { prefix in
-                        Button(prefix) { applyPrefix(prefix) }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .padding(.horizontal, 5).padding(.vertical, 1.5)
-                            .background(Color.secondary.opacity(0.13), in: Capsule())
-                            .foregroundStyle(.secondary)
-                            .help(L("快速插入前缀 \(prefix)", "Insert prefix \(prefix)"))
+                if !model.isLiteMode {
+                    HStack(spacing: 4) {
+                        ForEach(quickPrefixes, id: \.self) { prefix in
+                            Button(prefix) { applyPrefix(prefix) }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                .background(Color.secondary.opacity(0.13), in: Capsule())
+                                .foregroundStyle(.secondary)
+                                .help(L("快速插入前缀 \(prefix)", "Insert prefix \(prefix)"))
+                        }
                     }
                 }
                 Spacer()
@@ -971,7 +1006,8 @@ private struct WorkingCopyCommitBox: View {
     private func triggerCommitWithGuard(picked: [StatusEntry]) async {
         guard !picked.isEmpty else { return }
         let cfg = model.preCommitGuardConfig
-        guard cfg.enabled else {
+        // 精简模式跳过提交前防呆安检（C2），直接提交
+        guard !model.isLiteMode && cfg.enabled else {
             _ = await wc.commit(ops)
             return
         }
@@ -1004,6 +1040,7 @@ private struct CommitMessageTextArea: View {
 
 private struct CommitActionFooter: View {
     @Bindable var wc: WorkingCopyModel
+    @Environment(AppModel.self) private var model
     let scanningGuard: Bool
     let isBusy: Bool
     let onCommit: ([StatusEntry]) -> Void
@@ -1011,9 +1048,11 @@ private struct CommitActionFooter: View {
     var body: some View {
         let checkedCount = wc.entries.reduce(0) { $0 + ((wc.checked.contains($1.path) && $1.effective != .normal) ? 1 : 0) }
         HStack {
-            Toggle(L("保持锁", "Keep Locks"), isOn: $wc.keepLocks)
-                .toggleStyle(.checkbox)
-                .font(.caption)
+            if !model.isLiteMode {
+                Toggle(L("保持锁", "Keep Locks"), isOn: $wc.keepLocks)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+            }
             Spacer()
             if scanningGuard {
                 ProgressView().controlSize(.mini)

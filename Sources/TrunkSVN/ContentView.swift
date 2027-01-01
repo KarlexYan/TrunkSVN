@@ -91,9 +91,15 @@ struct ContentView: View {
         List(selection: Bindable(model).selection) {
             Section(L("本地工作副本", "Working Copies")) {
                 ForEach(model.workingCopies) { ref in
-                    SidebarWCRow(ref: ref, summary: monitor.summaries[ref.id]) {
+                    SidebarWCRow(
+                        ref: ref,
+                        summary: monitor.summaries[ref.id],
+                        isLiteMode: model.isLiteMode
+                    ) {
                         model.selection = .workingCopy(ref.id)
-                        model.pendingConflictRadarWCID = ref.id
+                        if !model.isLiteMode {
+                            model.pendingConflictRadarWCID = ref.id
+                        }
                     }
                     .tag(SidebarItem.workingCopy(ref.id))
                     .contextMenu { wcMenu(ref) }
@@ -137,8 +143,10 @@ struct ContentView: View {
                             Button(L("显示日志", "Show Log")) {
                                 openWindow(value: LogTarget(target: url, title: displayName, wcPath: nil))
                             }
-                            Button(L("对比分支/版本…", "Compare Branches/Revisions…")) {
-                                openWindow(value: RemoteCompareTarget(oldURL: url, oldRev: "HEAD", newURL: url, newRev: "HEAD"))
+                            if !model.isLiteMode {
+                                Button(L("对比分支/版本…", "Compare Branches/Revisions…")) {
+                                    openWindow(value: RemoteCompareTarget(oldURL: url, oldRev: "HEAD", newURL: url, newRev: "HEAD"))
+                                }
                             }
                             Button(L("复制 URL", "Copy URL")) { Shell.copy(decodedURL) }
                             Divider()
@@ -182,7 +190,7 @@ struct ContentView: View {
             )
             Spacer(minLength: 2)
             Button {
-                Task { await monitor.checkAll(remote: true) }
+                Task { await monitor.checkAll(remote: !model.isLiteMode) }
             } label: {
                 Group {
                     if monitor.checking {
@@ -196,7 +204,9 @@ struct ContentView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(L("检查所有工作副本远程更新", "Check all working copies for remote updates"))
+            .help(model.isLiteMode
+                  ? L("刷新所有工作副本本地状态", "Refresh local status for all working copies")
+                  : L("检查所有工作副本远程更新", "Check all working copies for remote updates"))
             Spacer(minLength: 2)
             Menu {
                 ForEach(AppTheme.allCases) { t in
@@ -548,9 +558,11 @@ struct ContentView: View {
 
     @ViewBuilder
     private func wcMenu(_ ref: WorkingCopyRef) -> some View {
-        Button(L("更新前预览（冲突雷达）…", "Pre-Update Preview (Conflict Radar)…")) {
-            model.selection = .workingCopy(ref.id)
-            model.pendingConflictRadarWCID = ref.id
+        if !model.isLiteMode {
+            Button(L("更新前预览（冲突雷达）…", "Pre-Update Preview (Conflict Radar)…")) {
+                model.selection = .workingCopy(ref.id)
+                model.pendingConflictRadarWCID = ref.id
+            }
         }
         Button(L("更新 (Update)", "Update")) {
             Task {
@@ -559,7 +571,7 @@ struct ContentView: View {
                     let r = try await c.update([ref.path], authURL: info.url, handle: h, onLine: out)
                     return r.map { L10n.t("已更新到 r\($0)", "Updated to r\($0)") }
                 }
-                await monitor.checkAll(remote: true)
+                await monitor.checkAll(remote: !model.isLiteMode)
             }
         }
         Button(L("显示日志（新窗口）", "Show Log (New Window)")) {
@@ -688,6 +700,7 @@ private struct WelcomeActionCard: View {
 private struct SidebarWCRow: View {
     let ref: WorkingCopyRef
     let summary: RepoSummary?
+    var isLiteMode: Bool = false
     var onOpenRadar: (() -> Void)?
 
     var body: some View {
@@ -704,7 +717,7 @@ private struct SidebarWCRow: View {
                         .font(.caption2).foregroundStyle(.orange)
                         .help(L("\(s.conflicts) 个冲突", "\(s.conflicts) conflict(s)"))
                 }
-                if s.incoming > 0 {
+                if !isLiteMode && s.incoming > 0 {
                     Button {
                         onOpenRadar?()
                     } label: {

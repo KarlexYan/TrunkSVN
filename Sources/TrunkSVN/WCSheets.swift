@@ -822,6 +822,102 @@ struct ConflictSheet: View {
     }
 
     var body: some View {
+        if model.isLiteMode {
+            liteConflictBody
+        } else {
+            fullConflictBody
+        }
+    }
+
+    /// 精简模式冲突弹窗（B3 保留、C8 隐藏重型内置三向编辑器）：一键交由 IDEA / 外部编辑器处理或直接快速裁决
+    private var liteConflictBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .font(.title2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("解决冲突 — \(entry.relativePath)", "Resolve Conflict — \(entry.relativePath)"))
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(entry.treeConflicted
+                         ? L("树冲突（目录结构或删除/移动冲突）", "Tree conflict (directory structure or delete/move conflict)")
+                         : L("文本内容冲突", "Text content conflict"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                if !entry.treeConflicted && canEditLocally {
+                    HStack(spacing: 6) {
+                        Image(systemName: hunks.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(hunks.isEmpty ? .green : .orange)
+                        Text(hunks.isEmpty
+                             ? L("文件中已无残留冲突标记，可直接点击「标记为已解决」。", "No conflict markers remain. Click \"Mark Resolved\" to finish.")
+                             : L("当前文件包含 \(hunks.count) 处冲突标记，建议用外部编辑器（如 IDEA）合并保存后，再点「标记为已解决」。",
+                                 "\(hunks.count) conflict marker(s) found. Merge in your external IDE/editor, save, then click \"Mark Resolved\"."))
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text(L("可在外部编辑器或 Finder 中确认本地文件状态，或直接使用下方快速解决按钮。",
+                           "Inspect the file in your external editor or Finder, or choose a quick resolve option below."))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if fileExists {
+                    HStack(spacing: 8) {
+                        ExternalEditorMenuButton(filePath: entry.path)
+                        Button {
+                            Shell.revealInFinder(entry.path)
+                        } label: {
+                            Label(L("在 Finder 中显示", "Reveal in Finder"), systemImage: "folder")
+                        }
+                        .controlSize(.small)
+                        if canEditLocally {
+                            Button {
+                                loadFromDisk(force: true)
+                            } label: {
+                                Label(L("重新检测标记", "Recheck Markers"), systemImage: "arrow.clockwise")
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
+
+            HStack(spacing: 8) {
+                if !entry.treeConflicted {
+                    Button(L("使用我的版本", "Use Mine")) { resolve(.mineFull) }
+                    Button(L("使用他人版本", "Use Theirs")) { resolve(.theirsFull) }
+                    Button(L("还原基础版本", "Use Base")) { resolve(.base) }
+                }
+                Spacer()
+                Button(L("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L("标记为已解决", "Mark Resolved")) { resolveWorking() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .frame(width: 560)
+        .task {
+            loadFromDisk(force: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loadFromDisk(force: true)
+        }
+    }
+
+    private var fullConflictBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             headerBar
 

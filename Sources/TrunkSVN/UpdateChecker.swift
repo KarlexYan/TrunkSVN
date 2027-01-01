@@ -57,6 +57,7 @@ final class UpdateManager {
 
         do {
             let latest = try await GitHubUpdateClient.fetchLatest()
+            checking = false
             defaults.set(Date().timeIntervalSince1970, forKey: lastCheckKey)
             if AppVersion.isNewer(latest.version, than: currentVersion) {
                 availableRelease = latest
@@ -69,6 +70,8 @@ final class UpdateManager {
                 availableRelease = nil
                 statusMessage = L("当前已是最新版本 (v\(currentVersion))", "You're up to date (v\(currentVersion))")
                 if interactive {
+                    // 先让 SwiftUI 刷新掉「检查中…」按钮状态，再弹模态提示框
+                    try? await Task.sleep(nanoseconds: 20_000_000)
                     let alert = NSAlert()
                     alert.messageText = L("当前已是最新版本", "TrunkSVN is Up to Date")
                     alert.informativeText = L("当前版本 v\(currentVersion) 已是 GitHub 上发布的最新版本（\(latest.tagName)）。",
@@ -78,8 +81,10 @@ final class UpdateManager {
                 }
             }
         } catch {
+            checking = false
             statusMessage = error.localizedDescription
             if interactive {
+                try? await Task.sleep(nanoseconds: 20_000_000)
                 let alert = NSAlert()
                 alert.alertStyle = .warning
                 alert.messageText = L("检查更新失败", "Update Check Failed")
@@ -87,7 +92,7 @@ final class UpdateManager {
                 alert.addButton(withTitle: L("确定", "OK"))
                 alert.addButton(withTitle: L("打开 GitHub Releases", "Open GitHub Releases"))
                 if alert.runModal() == .alertSecondButtonReturn,
-                   let u = URL(string: "https://github.com/KarlexYan/TrunkSVN/releases/latest") {
+                   let u = URL(string: "https://github.com/KarlexYan/TrunkSVN/releases") {
                     NSWorkspace.shared.open(u)
                 }
             }

@@ -107,6 +107,13 @@ struct TrunkSVNApp: App {
                 Button(L("检查更新…", "Check for Updates…")) {
                     Task { await UpdateManager.shared.checkNow(interactive: true) }
                 }
+                Divider()
+                Button(model.isLiteMode
+                       ? L("切换为完整模式", "Switch to Full Mode")
+                       : L("切换为精简模式（IDEA 伴侣）", "Switch to Lite Mode (IDE Companion)")) {
+                    model.interfaceMode = model.isLiteMode ? .full : .lite
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
             }
 
             CommandGroup(replacing: .newItem) {
@@ -192,7 +199,7 @@ struct TrunkSVNApp: App {
         }
         .defaultSize(width: 1100, height: 700)
 
-        MenuBarExtra(isInserted: Bindable(model).showMenuBarIcon) {
+        MenuBarExtra(isInserted: Bindable(model).effectiveShowMenuBarIcon) {
             MenuBarView()
                 .environment(model)
                 .environment(monitor)

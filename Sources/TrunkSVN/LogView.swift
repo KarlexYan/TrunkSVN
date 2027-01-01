@@ -115,23 +115,25 @@ struct LogView: View {
                  : L("已加载 \(entries.count) 条", "\(entries.count) loaded"))
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
 
-            if selectedRevs.count == 2, let url = info?.url {
-                let sorted = selectedRevs.sorted()
-                Button(L("对比 r\(sorted[0]) → r\(sorted[1])", "Compare r\(sorted[0]) → r\(sorted[1])")) {
-                    openWindow(value: RemoteCompareTarget(oldURL: url, oldRev: String(sorted[0]), newURL: url, newRev: String(sorted[1])))
+            if !model.isLiteMode {
+                if selectedRevs.count == 2, let url = info?.url {
+                    let sorted = selectedRevs.sorted()
+                    Button(L("对比 r\(sorted[0]) → r\(sorted[1])", "Compare r\(sorted[0]) → r\(sorted[1])")) {
+                        openWindow(value: RemoteCompareTarget(oldURL: url, oldRev: String(sorted[0]), newURL: url, newRev: String(sorted[1])))
+                    }
+                    .controlSize(.small)
+                }
+
+                Button {
+                    openIncrementalExport()
+                } label: {
+                    Label(L("导出增量包…", "Export Patch Package…"), systemImage: "shippingbox")
                 }
                 .controlSize(.small)
+                .disabled(selectedEntries.isEmpty || info == nil)
+                .help(L("按原目录结构导出选中版本的新增/修改文件，并生成变更清单和 zip 压缩包",
+                        "Export added/modified files from selected revisions preserving directory structure, with CHANGELOG.txt and zip"))
             }
-
-            Button {
-                openIncrementalExport()
-            } label: {
-                Label(L("导出增量包…", "Export Patch Package…"), systemImage: "shippingbox")
-            }
-            .controlSize(.small)
-            .disabled(selectedEntries.isEmpty || info == nil)
-            .help(L("按原目录结构导出选中版本的新增/修改文件，并生成变更清单和 zip 压缩包",
-                    "Export added/modified files from selected revisions preserving directory structure, with CHANGELOG.txt and zip"))
 
             Button(L("加载更多", "Load More")) { Task { await loadMore() } }
                 .disabled(loading || !hasMore || entries.isEmpty)
@@ -240,7 +242,7 @@ struct LogView: View {
     @ViewBuilder
     private func revisionsMenu(_ revs: Set<Int>) -> some View {
         let picked = entries.filter { revs.contains($0.revision) }
-        if picked.count > 1 {
+        if !model.isLiteMode && picked.count > 1 {
             Button(L("导出这 \(picked.count) 个版本的增量变更包…", "Export Patch Package for \(picked.count) Revisions…")) {
                 if let info {
                     exportRequest = IncrementalExportRequest(
@@ -257,7 +259,7 @@ struct LogView: View {
             Divider()
         }
         if let entry = picked.sorted(by: { $0.revision > $1.revision }).first {
-            if picked.count == 1 {
+            if !model.isLiteMode && picked.count == 1 {
                 Button(L("导出 r\(entry.revision) 增量变更包…", "Export Patch Package for r\(entry.revision)…")) {
                     if let info {
                         exportRequest = IncrementalExportRequest(
@@ -336,15 +338,17 @@ struct LogView: View {
                         }
                     }
                 }
-                Button(L("追溯 r\(rev) 作者 (Blame)", "Annotate / Blame at r\(rev)")) {
-                    openWindow(value: BlameTarget(
-                        target: fileURL,
-                        title: fileURL.lastURLComponent,
-                        revision: rev,
-                        pegRevision: rev,
-                        authURL: root,
-                        wcPath: target.wcPath
-                    ))
+                if !model.isLiteMode {
+                    Button(L("追溯 r\(rev) 作者 (Blame)", "Annotate / Blame at r\(rev)")) {
+                        openWindow(value: BlameTarget(
+                            target: fileURL,
+                            title: fileURL.lastURLComponent,
+                            revision: rev,
+                            pegRevision: rev,
+                            authURL: root,
+                            wcPath: target.wcPath
+                        ))
+                    }
                 }
             }
             Button(L("显示此路径的日志", "Show Log for Path")) {

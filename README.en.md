@@ -16,7 +16,7 @@ A free, lightweight, native macOS Subversion (SVN) client built with SwiftUI —
 
 ## Features
 
-- **Native, Lightweight & Liquid Glass**: Pure SwiftUI (~9 MB `.app`), instant launch and low memory footprint, featuring native macOS 26/27 Liquid Glass UI and live Light / Dark / System appearance switching.
+- **Native, Lightweight, Liquid Glass & Dual Workspace Modes**: Pure SwiftUI (~10 MB `.app`), instant launch and low memory footprint, featuring native macOS 26/27 Liquid Glass UI, live Light / Dark / System appearance switching, and instant **Full Mode / Lite Mode (IDE Companion)** toggling (`⇧⌘L`) — tailored for IntelliJ IDEA users who only need core SVN operations, Finder badges & context menu, Repo Browser, Compact Tree, Word Diff, and `ignore-on-commit` without extra workbench clutter.
 - **Finder Context Menu & Status Badges**: Embedded sandboxed `Finder Sync Extension` rendering 7 crisp Retina vector overlay badges (Normal, Modified, Added, Deleted, Conflicted, Locked, Unversioned) with automatic parent-folder propagation, adaptive Light/Dark 2x Retina menu icons, top-level **SVN Update / SVN Commit…**, a context-aware `TrunkSVN ▸` submenu, and a Finder toolbar button.
 - **Complete Working Copy Workflow**:
   - Multi-repo sidebar (drag & drop folders) with zero-latency real-time sync of local change, conflict, and incoming update counts;

@@ -15,6 +15,8 @@ struct FinderStatusSnapshot: Codable, Sendable {
     var unversionedDirs: [String]
     /// 当前界面语言（zh-Hans / zh-Hant / en）
     var language: String
+    /// 是否处于精简模式（IDEA 伴侣）：为 true 时精简 Finder 右键子菜单
+    var liteMode: Bool = false
     /// 单调递增版本号，便于扩展判断是否有变更
     var revision: Int
 }
@@ -134,6 +136,7 @@ final class FinderBridge {
             case .en: return "en"
             }
         }()
+        let isLite = model.isLiteMode
         let cfg = SVNConfig(svnPath: model.svnPath, trustServerCert: model.trustServerCert, allowLegacyTLS: model.allowLegacyTLS)
 
         let fullRefresh = pendingFullRefresh
@@ -201,6 +204,7 @@ final class FinderBridge {
                 ignored: ignored,
                 unversionedDirs: unversionedDirs,
                 language: lang,
+                liteMode: isLite,
                 revision: 0
             )
             let encoder = JSONEncoder()

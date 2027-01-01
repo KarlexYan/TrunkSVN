@@ -163,10 +163,12 @@ struct RepoBrowserView: View {
             Spacer()
             Button(L("检出当前目录…", "Checkout Here…")) { checkoutURL = CheckoutRequest(url: currentURL) }
                 .controlSize(.small)
-            Button(L("对比分支/版本…", "Compare…")) {
-                openWindow(value: RemoteCompareTarget(oldURL: currentURL, oldRev: revisionInput, newURL: currentURL, newRev: "HEAD"))
+            if !model.isLiteMode {
+                Button(L("对比分支/版本…", "Compare…")) {
+                    openWindow(value: RemoteCompareTarget(oldURL: currentURL, oldRev: revisionInput, newURL: currentURL, newRev: "HEAD"))
+                }
+                .controlSize(.small)
             }
-            .controlSize(.small)
             Button(L("新建文件夹…", "New Folder…")) { createFolder() }
                 .controlSize(.small)
             Button(L("日志", "Log")) {
@@ -279,16 +281,18 @@ struct RepoBrowserView: View {
             Button(L("检出 (Checkout)…", "Checkout…")) { checkoutURL = CheckoutRequest(url: itemURL) }
         } else {
             Button(L("预览内容", "Preview")) { preview(entry, url: itemURL) }
-            Button(L("追溯作者 (Blame / Annotate)", "Annotate / Blame")) {
-                let revNum = parsedRevisionNumber
-                openWindow(value: BlameTarget(
-                    target: itemURL,
-                    title: entry.name,
-                    revision: revNum,
-                    pegRevision: revNum,
-                    authURL: itemURL,
-                    wcPath: nil
-                ))
+            if !model.isLiteMode {
+                Button(L("追溯作者 (Blame / Annotate)", "Annotate / Blame")) {
+                    let revNum = parsedRevisionNumber
+                    openWindow(value: BlameTarget(
+                        target: itemURL,
+                        title: entry.name,
+                        revision: revNum,
+                        pegRevision: revNum,
+                        authURL: itemURL,
+                        wcPath: nil
+                    ))
+                }
             }
             Button(L("用默认应用打开", "Open with Default App")) {
                 Task {
@@ -301,13 +305,15 @@ struct RepoBrowserView: View {
         Button(L("显示日志", "Show Log")) {
             openWindow(value: LogTarget(target: itemURL, title: entry.name, wcPath: nil))
         }
-        if entry.kind == .dir {
+        if !model.isLiteMode && entry.kind == .dir {
             Button(L("与其他分支/版本对比…", "Compare with Another Branch/Revision…")) {
                 openWindow(value: RemoteCompareTarget(oldURL: itemURL, oldRev: revisionInput, newURL: itemURL, newRev: "HEAD"))
             }
         }
         Divider()
-        Button(L("复制到 (Branch/Tag)…", "Copy to (Branch/Tag)…")) { copyEntry(itemURL) }
+        if !model.isLiteMode {
+            Button(L("复制到 (Branch/Tag)…", "Copy to (Branch/Tag)…")) { copyEntry(itemURL) }
+        }
         Button(L("重命名 / 移动…", "Rename / Move…")) { renameEntry(entry, url: itemURL) }
         Button(L("导出到本地…", "Export…")) { exportEntry(entry, url: itemURL) }
         Divider()

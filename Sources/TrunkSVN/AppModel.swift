@@ -40,6 +40,28 @@ enum SidebarItem: Hashable {
     case repoBrowser(String?)
 }
 
+/// 界面模式：完整工作台 / 精简模式（IDEA 伴侣）
+enum InterfaceMode: String, CaseIterable, Identifiable, Codable {
+    case full
+    case lite
+
+    var id: String { rawValue }
+
+    @MainActor var displayName: String {
+        switch self {
+        case .full: return L("完整模式", "Full Mode")
+        case .lite: return L("精简模式（IDEA 伴侣）", "Lite Mode (IDE Companion)")
+        }
+    }
+
+    @MainActor var shortName: String {
+        switch self {
+        case .full: return L("完整模式", "Full")
+        case .lite: return L("精简模式", "Lite")
+        }
+    }
+}
+
 /// 应用外观主题：跟随系统 / 浅色 / 深色
 enum AppTheme: String, CaseIterable, Identifiable, Codable {
     case system, light, dark
@@ -96,6 +118,19 @@ final class AppModel {
             defaults.set(theme.rawValue, forKey: "appTheme")
             theme.apply()
         }
+    }
+    var interfaceMode: InterfaceMode {
+        didSet {
+            defaults.set(interfaceMode.rawValue, forKey: "interfaceMode")
+            WorkspaceMonitor.shared.restartTimer()
+            FinderBridge.shared.scheduleRefresh(delayMs: 50)
+        }
+    }
+    var isLiteMode: Bool { interfaceMode == .lite }
+    /// 精简模式下自动隐藏顶部状态栏常驻图标，且不覆盖用户在完整模式下的原始偏好
+    var effectiveShowMenuBarIcon: Bool {
+        get { !isLiteMode && showMenuBarIcon }
+        set { showMenuBarIcon = newValue }
     }
     var svnPath: String { didSet { defaults.set(svnPath, forKey: "svnPath") } }
     var trustServerCert: Bool { didSet { defaults.set(trustServerCert, forKey: "trustServerCert") } }
@@ -172,6 +207,7 @@ final class AppModel {
     private init() {
         language = L10n.language
         theme = defaults.string(forKey: "appTheme").flatMap(AppTheme.init(rawValue:)) ?? .system
+        interfaceMode = defaults.string(forKey: "interfaceMode").flatMap(InterfaceMode.init(rawValue:)) ?? .full
         svnPath = defaults.string(forKey: "svnPath") ?? SVNConfig.locateSVN() ?? "/opt/homebrew/bin/svn"
         trustServerCert = defaults.bool(forKey: "trustServerCert")
         allowLegacyTLS = defaults.object(forKey: "allowLegacyTLS") as? Bool ?? true

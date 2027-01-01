@@ -38,12 +38,15 @@ final class WorkspaceMonitor {
 
     func restartTimer() {
         timerTask?.cancel()
+        // 精简模式（C9）：关闭定时后台远程轮询，做到用完即关、零存在感
+        guard !AppModel.shared.isLiteMode else { return }
         let mins = AppModel.shared.monitorIntervalMinutes
         guard mins > 0 else { return }
         timerTask = Task { [weak self] in
             // 启动 20 秒后做首次静默远程检查，之后按间隔轮询
             try? await Task.sleep(for: .seconds(20))
             while !Task.isCancelled {
+                if AppModel.shared.isLiteMode { break }
                 await self?.checkAll(remote: true)
                 let interval = max(1, AppModel.shared.monitorIntervalMinutes)
                 try? await Task.sleep(for: .seconds(interval * 60))
