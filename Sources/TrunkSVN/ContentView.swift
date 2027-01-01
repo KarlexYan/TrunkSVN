@@ -145,7 +145,7 @@ struct ContentView: View {
         .navigationSplitViewColumnWidth(min: 232, ideal: 256, max: 320)
     }
 
-    /// 居中对称的悬浮液态玻璃底栏：6 个等宽图标按钮，在任何宽度和三语下都绝不裁切、绝对对称
+    /// 居中对称的悬浮液态玻璃底栏：5 个等宽图标按钮，在任何宽度和三语下都绝不裁切、绝对对称
     private var sidebarBottomDock: some View {
         HStack(spacing: 0) {
             SidebarDockIconButton(
@@ -153,13 +153,13 @@ struct ContentView: View {
                 help: L("打开本地工作副本 (⌘O)", "Open Local Working Copy (⌘O)"),
                 action: addLocalWorkingCopy
             )
-            Spacer(minLength: 1)
+            Spacer(minLength: 2)
             SidebarDockIconButton(
                 systemImage: "square.and.arrow.down",
                 help: L("检出仓库 (⌘N)", "Checkout Repository (⌘N)"),
                 action: { showCheckout = true }
             )
-            Spacer(minLength: 1)
+            Spacer(minLength: 2)
             Button {
                 Task { await monitor.checkAll(remote: true) }
             } label: {
@@ -171,12 +171,12 @@ struct ContentView: View {
                             .font(.system(size: 13.5, weight: .medium))
                     }
                 }
-                .frame(width: 30, height: 28)
+                .frame(width: 34, height: 28)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(L("检查所有工作副本远程更新", "Check all working copies for remote updates"))
-            Spacer(minLength: 1)
+            Spacer(minLength: 2)
             Menu {
                 ForEach(AppTheme.allCases) { t in
                     Button {
@@ -191,50 +191,28 @@ struct ContentView: View {
             } label: {
                 Image(systemName: model.theme.icon)
                     .font(.system(size: 13.5, weight: .medium))
-                    .frame(width: 30, height: 28)
+                    .frame(width: 34, height: 28)
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
             .help(L("外观主题：\(model.theme.displayName)", "Appearance: \(model.theme.displayName)"))
-            Spacer(minLength: 1)
-            Menu {
-                Button {
-                    openWindow(id: "help")
-                } label: {
-                    Label(L("TrunkSVN 帮助文档 (⌘?)", "TrunkSVN Help Center (⌘?)"), systemImage: "book")
-                }
-                Button {
-                    showOnboarding = true
-                } label: {
-                    Label(L("新手操作指引…", "Interactive Onboarding Guide…"), systemImage: "hand.wave")
-                }
-            } label: {
-                Image(systemName: "questionmark.circle")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .frame(width: 30, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(L("帮助文档与新手操作指引", "Help Center & Interactive Guide"))
-            Spacer(minLength: 1)
+            Spacer(minLength: 2)
             SettingsLink {
                 Image(systemName: "gearshape")
                     .font(.system(size: 13.5, weight: .medium))
-                    .frame(width: 30, height: 28)
+                    .frame(width: 34, height: 28)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(L("设置 (⌘,)", "Settings (⌘,)"))
         }
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .liquidGlass(Capsule(), interactive: true)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 12)
     }
@@ -585,7 +563,7 @@ private struct SidebarDockIconButton: View {
             Image(systemName: systemImage)
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(hovered ? .primary : .secondary)
-                .frame(width: 30, height: 28)
+                .frame(width: 34, height: 28)
                 .background(hovered ? Color.primary.opacity(0.08) : .clear, in: Capsule())
                 .contentShape(Capsule())
         }

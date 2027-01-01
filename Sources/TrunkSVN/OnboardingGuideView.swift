@@ -495,11 +495,11 @@ struct OnboardingGuideView: View {
                 Text(L("随时呼出帮助与操作指引", "How to Reopen Help & This Guide"))
                     .font(.callout.weight(.semibold))
                 HStack(spacing: 12) {
-                    Label(L("左下角「?」按钮 → 帮助文档 / 新手指引", "Bottom-left \"?\" button → Help / Guide"), systemImage: "questionmark.circle")
+                    Label(L("顶部菜单栏「帮助」→ 帮助文档 (⌘?)", "Menu Bar \"Help\" → Help Center (⌘?)"), systemImage: "book")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Label(L("顶部菜单栏「帮助」→ 快捷键 ⌘?", "Menu Bar \"Help\" → Shortcut ⌘?"), systemImage: "command")
+                    Label(L("顶部菜单栏「帮助」→ 新手操作指引…", "Menu Bar \"Help\" → Interactive Guide…"), systemImage: "hand.wave")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
