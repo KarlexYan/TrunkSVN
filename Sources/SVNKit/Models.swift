@@ -194,6 +194,44 @@ public struct ListEntry: Hashable, Sendable, Identifiable {
     public var lockOwner: String?
 }
 
+/// 逐行代码追溯（svn blame / Annotate）单行记录
+public struct BlameLine: Identifiable, Hashable, Sendable {
+    public var id: Int { lineNumber }
+    public var lineNumber: Int
+    /// 为 nil 表示工作副本中尚未提交的本地改动行
+    public var revision: Int?
+    public var author: String?
+    public var date: Date?
+    public var text: String
+
+    public init(
+        lineNumber: Int,
+        revision: Int? = nil,
+        author: String? = nil,
+        date: Date? = nil,
+        text: String
+    ) {
+        self.lineNumber = lineNumber
+        self.revision = revision
+        self.author = author
+        self.date = date
+        self.text = text
+    }
+}
+
+/// 逐行代码追溯（svn blame / Annotate）完整结果
+public struct BlameResult: Sendable {
+    public var lines: [BlameLine]
+    public var encoding: String
+    public var isBinary: Bool
+
+    public init(lines: [BlameLine], encoding: String, isBinary: Bool = false) {
+        self.lines = lines
+        self.encoding = encoding
+        self.isBinary = isBinary
+    }
+}
+
 /// svn diff --summarize --xml 的单条差异摘要
 public struct DiffSummaryEntry: Hashable, Sendable, Identifiable {
     public var id: String { path }

@@ -130,4 +130,38 @@ enum SVNParsers {
             )
         }
     }
+
+    static func blame(_ xmlData: Data, contentData: Data) throws -> BlameResult {
+        let decoded = TextDecoding.decode(contentData)
+        if decoded.isBinary {
+            return BlameResult(lines: [], encoding: "binary", isBinary: true)
+        }
+        let root = try XNode.parse(xmlData)
+        let textLines = LineDiff.lines(decoded.text)
+        let entries = root.all("target").flatMap { $0.all("entry") }
+        if entries.isEmpty && !textLines.isEmpty {
+            let fallback = textLines.enumerated().map { idx, text in
+                BlameLine(lineNumber: idx + 1, revision: nil, author: nil, date: nil, text: text)
+            }
+            return BlameResult(lines: fallback, encoding: decoded.encoding, isBinary: false)
+        }
+        var result: [BlameLine] = []
+        result.reserveCapacity(entries.count)
+        for (idx, e) in entries.enumerated() {
+            let lineNo = e["line-number"].flatMap(Int.init) ?? (idx + 1)
+            let commit = e.child("commit")
+            let rev = commit?["revision"].flatMap(Int.init)
+            let author = commit?.childText("author")
+            let date = SVNDate.parse(commit?.childText("date"))
+            let text = (lineNo >= 1 && lineNo <= textLines.count) ? textLines[lineNo - 1] : ""
+            result.append(BlameLine(
+                lineNumber: lineNo,
+                revision: rev,
+                author: author,
+                date: date,
+                text: text
+            ))
+        }
+        return BlameResult(lines: result, encoding: decoded.encoding, isBinary: false)
+    }
 }

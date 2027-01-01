@@ -10,12 +10,59 @@ struct ChangesView: View {
     @Environment(OperationController.self) private var ops
     @Environment(\.openWindow) private var openWindow
     @State private var conflictEntry: StatusEntry?
+    @State private var showDefaultGroup = true
+    @State private var collapsedChangelists: Set<String> = []
     @State private var showIgnoreOnCommit = false
     @AppStorage("changesTreeMode") private var treeMode = false
     @State private var collapsedDirs: Set<String> = []
 
+    private static let defaultGroupKey = "__default__"
+    private static let ignoredGroupKey = "__ignored__"
+
+    private struct ChangelistGroup: Identifiable {
+        let name: String
+        let entries: [StatusEntry]
+        var id: String { name }
+        var groupKey: String { "cl:\(name)" }
+    }
+
+    private struct ScopedTreeItem: Identifiable {
+        let groupKey: String
+        let item: ChangeTreeItem
+        var id: String {
+            switch item {
+            case .folder(let f): return "dir:\(groupKey)::\(f.id)"
+            case .file(let e, _, _): return e.path
+            }
+        }
+    }
+
     private var regularEntries: [StatusEntry] {
         wc.visibleEntries.filter { !$0.isIgnoredOnCommit }
+    }
+
+    private var defaultEntries: [StatusEntry] {
+        wc.visibleEntries.filter { $0.changelist == nil }
+    }
+
+    private var customChangelistGroups: [ChangelistGroup] {
+        var grouped: [String: [StatusEntry]] = [:]
+        for e in wc.visibleEntries {
+            guard let cl = e.changelist, !cl.isEmpty, !e.isIgnoredOnCommit else { continue }
+            grouped[cl, default: []].append(e)
+        }
+        return grouped.keys
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .map { ChangelistGroup(name: $0, entries: grouped[$0] ?? []) }
+    }
+
+    /// 当前工作副本中已存在的所有自定义分组名（不受过滤框隐藏影响，用于右键菜单移入）
+    private var allCustomChangelistNames: [String] {
+        let names = Set(wc.entries.compactMap { e -> String? in
+            guard let cl = e.changelist, !cl.isEmpty, !e.isIgnoredOnCommit else { return nil }
+            return cl
+        })
+        return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     private var ignoredOnCommitEntries: [StatusEntry] {
@@ -98,15 +145,37 @@ struct ChangesView: View {
                         wc.checked = Set(wc.entries.filter { $0.effective.isCommittable && !$0.isIgnoredOnCommit }.map(\.path))
                     }
                     Button(L("全部取消勾选", "Uncheck All")) { wc.checked.removeAll() }
+                    let customGroups = customChangelistGroups
+                    if !customGroups.isEmpty {
+                        Divider()
+                        if !defaultEntries.isEmpty {
+                            Button(L("仅勾选：默认变更列表", "Check Only: Default")) {
+                                checkOnlyGroup(defaultEntries)
+                            }
+                        }
+                        ForEach(customGroups) { g in
+                            Button(L("仅勾选分组「\(g.name)」", "Check Only: \(g.name)")) {
+                                checkOnlyGroup(g.entries)
+                            }
+                        }
+                    }
                     if treeMode {
                         Divider()
                         Button(L("展开所有目录", "Expand All Folders")) { collapsedDirs.removeAll() }
                         Button(L("折叠所有目录", "Collapse All Folders")) {
-                            let items = ChangeTreeBuilder.build(from: regularEntries + ignoredOnCommitEntries, collapsedDirs: [])
-                            collapsedDirs = Set(items.compactMap {
-                                if case .folder(let f) = $0 { return f.id }
-                                return nil
-                            })
+                            var allDirKeys: Set<String> = []
+                            let groups: [(String, [StatusEntry])] =
+                                [(Self.defaultGroupKey, defaultEntries)]
+                                + customChangelistGroups.map { ($0.groupKey, $0.entries) }
+                                + [(Self.ignoredGroupKey, ignoredOnCommitEntries)]
+                            for (gk, list) in groups where !list.isEmpty {
+                                for item in ChangeTreeBuilder.build(from: list, collapsedDirs: []) {
+                                    if case .folder(let f) = item {
+                                        allDirKeys.insert("\(gk)::\(f.id)")
+                                    }
+                                }
+                            }
+                            collapsedDirs = allDirKeys
                         }
                     }
                     let checkedVersioned = wc.visibleEntries.filter {
@@ -134,9 +203,18 @@ struct ChangesView: View {
                     .onChange(of: wc.checkRemote) { _, _ in Task { await wc.reload(ops) } }
                 Spacer()
                 let ignCount = ignoredOnCommitEntries.count
-                Text(ignCount > 0
-                     ? L("\(regularEntries.count) 项 (+\(ignCount) 忽略)", "\(regularEntries.count) (+\(ignCount) ignored)")
-                     : L("\(regularEntries.count) 项", "\(regularEntries.count) item(s)"))
+                let clCount = customChangelistGroups.count
+                let summaryText: String = {
+                    var parts = [L("\(regularEntries.count) 项", "\(regularEntries.count) item(s)")]
+                    if clCount > 0 {
+                        parts.append(L("\(clCount) 分组", "\(clCount) group(s)"))
+                    }
+                    if ignCount > 0 {
+                        parts.append(L("+\(ignCount) 忽略", "+\(ignCount) ignored"))
+                    }
+                    return parts.joined(separator: " · ")
+                }()
+                Text(summaryText)
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             .toggleStyle(.checkbox)
@@ -148,8 +226,10 @@ struct ChangesView: View {
     @ViewBuilder
     private var fileList: some View {
         let visible = wc.visibleEntries
-        let regular = visible.filter { !$0.isIgnoredOnCommit }
-        let ignored = visible.filter(\.isIgnoredOnCommit)
+        let defaults = defaultEntries
+        let customGroups = customChangelistGroups
+        let regular = regularEntries
+        let ignored = ignoredOnCommitEntries
         if let err = wc.loadError {
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
@@ -182,50 +262,115 @@ struct ChangesView: View {
                     .padding(.vertical, 6)
                 }
 
-                if treeMode {
-                    ForEach(ChangeTreeBuilder.build(from: regular, collapsedDirs: collapsedDirs)) { item in
-                        treeItemRow(item)
-                    }
+                if customGroups.isEmpty {
+                    // 无自定义分组时保持极简视图，不额外多出一层分组标题
+                    groupContent(defaults, groupKey: Self.defaultGroupKey)
                 } else {
-                    ForEach(regular) { entry in
-                        entryRow(entry)
+                    if !defaults.isEmpty {
+                        Section {
+                            if showDefaultGroup {
+                                groupContent(defaults, groupKey: Self.defaultGroupKey)
+                            }
+                        } header: {
+                            let state = groupCheckState(defaults)
+                            ChangelistSectionHeader(
+                                title: L("默认变更列表", "Default Changelist"),
+                                icon: "tray.full",
+                                tint: .secondary,
+                                totalCount: defaults.count,
+                                checkedCount: groupCheckedCount(defaults),
+                                isExpanded: showDefaultGroup,
+                                checkState: state,
+                                isCustomGroup: false,
+                                onToggleExpand: {
+                                    withAnimation(.easeInOut(duration: 0.16)) { showDefaultGroup.toggle() }
+                                },
+                                onToggleCheck: { toggleGroupCheck(defaults, current: state) },
+                                onCheckOnly: { checkOnlyGroup(defaults) },
+                                onUncheckGroup: { uncheckGroup(defaults) },
+                                onRename: nil,
+                                onUngroup: nil
+                            )
+                        }
+                    }
+
+                    ForEach(customGroups) { group in
+                        let expanded = !collapsedChangelists.contains(group.name)
+                        let state = groupCheckState(group.entries)
+                        Section {
+                            if expanded {
+                                groupContent(group.entries, groupKey: group.groupKey)
+                            }
+                        } header: {
+                            ChangelistSectionHeader(
+                                title: group.name,
+                                icon: "tag.fill",
+                                tint: Color.accentColor,
+                                totalCount: group.entries.count,
+                                checkedCount: groupCheckedCount(group.entries),
+                                isExpanded: expanded,
+                                checkState: state,
+                                isCustomGroup: true,
+                                onToggleExpand: {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        if collapsedChangelists.contains(group.name) {
+                                            collapsedChangelists.remove(group.name)
+                                        } else {
+                                            collapsedChangelists.insert(group.name)
+                                        }
+                                    }
+                                },
+                                onToggleCheck: { toggleGroupCheck(group.entries, current: state) },
+                                onCheckOnly: { checkOnlyGroup(group.entries) },
+                                onUncheckGroup: { uncheckGroup(group.entries) },
+                                onRename: { renameChangelist(group.name) },
+                                onUngroup: { ungroupChangelist(group.name) }
+                            )
+                        }
                     }
                 }
 
                 if !ignored.isEmpty {
                     Section {
                         if showIgnoreOnCommit {
-                            if treeMode {
-                                ForEach(ChangeTreeBuilder.build(from: ignored, collapsedDirs: collapsedDirs)) { item in
-                                    treeItemRow(item)
-                                }
-                            } else {
-                                ForEach(ignored) { entry in
-                                    entryRow(entry)
-                                }
-                            }
+                            groupContent(ignored, groupKey: Self.ignoredGroupKey)
                         }
                     } header: {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                showIgnoreOnCommit.toggle()
+                        HStack(spacing: 5) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    showIgnoreOnCommit.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: showIgnoreOnCommit ? "chevron.down" : "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .frame(width: 10)
+                                    Image(systemName: "eye.slash")
+                                        .font(.caption2)
+                                    Text(L("提交时忽略 (ignore-on-commit) · \(ignored.count) 项",
+                                           "Ignore on Commit (ignore-on-commit) · \(ignored.count)"))
+                                        .font(.caption.weight(.medium))
+                                }
+                                .foregroundStyle(.secondary)
+                                .contentShape(Rectangle())
                             }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: showIgnoreOnCommit ? "chevron.down" : "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                                    .frame(width: 10)
-                                Image(systemName: "eye.slash")
-                                    .font(.caption2)
-                                Text(L("提交时忽略 (ignore-on-commit) · \(ignored.count) 项",
-                                       "Ignore on Commit (ignore-on-commit) · \(ignored.count)"))
-                                    .font(.caption.weight(.medium))
-                                Spacer()
+                            .buttonStyle(.plain)
+
+                            Spacer()
+
+                            Menu {
+                                Button(L("全部移回默认变更列表", "Move All Back to Default")) {
+                                    ungroupChangelist(StatusEntry.ignoreOnCommitChangelist)
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
-                            .foregroundStyle(.secondary)
-                            .contentShape(Rectangle())
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
                         }
-                        .buttonStyle(.plain)
                         .padding(.top, 4)
                     }
                 }
@@ -244,11 +389,69 @@ struct ChangesView: View {
     }
 
     @ViewBuilder
+    private func groupContent(_ entries: [StatusEntry], groupKey: String) -> some View {
+        if treeMode {
+            ForEach(scopedTreeItems(for: entries, groupKey: groupKey)) { scoped in
+                treeItemRow(scoped)
+            }
+        } else {
+            ForEach(entries) { entry in
+                entryRow(entry)
+            }
+        }
+    }
+
+    private func scopedTreeItems(for entries: [StatusEntry], groupKey: String) -> [ScopedTreeItem] {
+        let prefix = "\(groupKey)::"
+        let localCollapsed = Set(collapsedDirs.compactMap { key -> String? in
+            guard key.hasPrefix(prefix) else { return nil }
+            return String(key.dropFirst(prefix.count))
+        })
+        return ChangeTreeBuilder.build(from: entries, collapsedDirs: localCollapsed)
+            .map { ScopedTreeItem(groupKey: groupKey, item: $0) }
+    }
+
+    private func committablePaths(in entries: [StatusEntry]) -> [String] {
+        let committable = entries.filter { $0.effective != .normal }.map(\.path)
+        return committable.isEmpty ? entries.map(\.path) : committable
+    }
+
+    private func groupCheckedCount(_ entries: [StatusEntry]) -> Int {
+        committablePaths(in: entries).filter { wc.checked.contains($0) }.count
+    }
+
+    private func groupCheckState(_ entries: [StatusEntry]) -> FolderCheckState {
+        let targets = committablePaths(in: entries)
+        guard !targets.isEmpty else { return .unchecked }
+        let count = targets.filter { wc.checked.contains($0) }.count
+        if count == 0 { return .unchecked }
+        return count == targets.count ? .checked : .mixed
+    }
+
+    private func toggleGroupCheck(_ entries: [StatusEntry], current: FolderCheckState) {
+        let targets = committablePaths(in: entries)
+        if current == .checked {
+            for p in targets { wc.checked.remove(p) }
+        } else {
+            for p in targets { wc.checked.insert(p) }
+        }
+    }
+
+    private func checkOnlyGroup(_ entries: [StatusEntry]) {
+        wc.checked = Set(committablePaths(in: entries))
+    }
+
+    private func uncheckGroup(_ entries: [StatusEntry]) {
+        for p in entries.map(\.path) { wc.checked.remove(p) }
+    }
+
+    @ViewBuilder
     private func entryRow(_ entry: StatusEntry, displayName: String? = nil, indentLevel: Int = 0) -> some View {
         StatusRow(
             entry: entry,
             displayName: displayName,
             indentLevel: indentLevel,
+            showChangelistBadge: false,
             isChecked: Binding(
                 get: { wc.checked.contains(entry.path) },
                 set: { on in
@@ -260,9 +463,10 @@ struct ChangesView: View {
     }
 
     @ViewBuilder
-    private func treeItemRow(_ item: ChangeTreeItem) -> some View {
-        switch item {
+    private func treeItemRow(_ scoped: ScopedTreeItem) -> some View {
+        switch scoped.item {
         case .folder(let folder):
+            let dirKey = "\(scoped.groupKey)::\(folder.id)"
             let checkTargets = folder.committablePaths.isEmpty ? folder.filePaths : folder.committablePaths
             let checkedCount = checkTargets.filter { wc.checked.contains($0) }.count
             let checkState: FolderCheckState = checkedCount == 0
@@ -273,10 +477,10 @@ struct ChangesView: View {
                 checkState: checkState,
                 onToggleExpand: {
                     withAnimation(.easeInOut(duration: 0.14)) {
-                        if collapsedDirs.contains(folder.id) {
-                            collapsedDirs.remove(folder.id)
+                        if collapsedDirs.contains(dirKey) {
+                            collapsedDirs.remove(dirKey)
                         } else {
-                            collapsedDirs.insert(folder.id)
+                            collapsedDirs.insert(dirKey)
                         }
                     }
                 },
@@ -288,23 +492,42 @@ struct ChangesView: View {
                     }
                 }
             )
-            .tag("dir:\(folder.id)")
+            .tag("dir:\(dirKey)")
         case .file(let entry, let fileName, let depth):
             entryRow(entry, displayName: fileName, indentLevel: depth)
         }
     }
 
-    /// 解析右键菜单的操作目标（同时兼容平铺行、目录树文件夹行、以及多选勾选批量操作）
+    private func entryMatchesGroup(_ entry: StatusEntry, groupKey: String) -> Bool {
+        if groupKey == Self.defaultGroupKey { return entry.changelist == nil }
+        if groupKey == Self.ignoredGroupKey { return entry.isIgnoredOnCommit }
+        if groupKey.hasPrefix("cl:") {
+            return entry.changelist == String(groupKey.dropFirst(3))
+        }
+        return true
+    }
+
+    /// 解析右键菜单的操作目标（同时兼容平铺行、分组内目录树文件夹行、以及多选勾选批量操作）
     private func resolvedContextTargets(for paths: Set<String>) -> [StatusEntry] {
-        // 先把目录节点 tag ("dir:...") 展开为其下所有可见子文件
+        // 先把目录节点 tag ("dir:<groupKey>::<dirRel>") 展开为该分组下所有可见子文件
         var expandedFilePaths: Set<String> = []
         var hasFolderTag = false
         for p in paths {
             if p.hasPrefix("dir:") {
                 hasFolderTag = true
-                let dirRel = String(p.dropFirst(4))
+                let rest = String(p.dropFirst(4))
+                let groupKey: String?
+                let dirRel: String
+                if let sep = rest.range(of: "::") {
+                    groupKey = String(rest[..<sep.lowerBound])
+                    dirRel = String(rest[sep.upperBound...])
+                } else {
+                    groupKey = nil
+                    dirRel = rest
+                }
                 let prefix = dirRel.hasSuffix("/") ? dirRel : dirRel + "/"
                 for e in wc.visibleEntries where e.relativePath.hasPrefix(prefix) {
+                    if let gk = groupKey, !entryMatchesGroup(e, groupKey: gk) { continue }
                     expandedFilePaths.insert(e.path)
                 }
             } else {
@@ -364,13 +587,22 @@ struct ChangesView: View {
                 Button(L("显示日志", "Show Log")) {
                     openWindow(value: LogTarget(target: first.path, title: first.relativePath, wcPath: wc.path))
                 }
+                if !first.isDirectory && first.item != .added {
+                    Button(L("追溯作者 (Blame / Annotate)", "Annotate / Blame")) {
+                        openWindow(value: BlameTarget(
+                            target: first.path,
+                            title: first.relativePath,
+                            authURL: wc.authURL,
+                            wcPath: wc.path
+                        ))
+                    }
+                }
             }
 
             let unversionedTargets = targets.filter { $0.item == .unversioned || $0.item == .ignored }
             let versionedTargets = targets.filter { $0.item != .unversioned && $0.item != .ignored }
             let versionedFiles = versionedTargets.filter { !$0.isDirectory }
             let addToIgnoreOnCommitTargets = versionedFiles.filter { !$0.isIgnoredOnCommit }
-            let removeFromIgnoreOnCommitTargets = versionedFiles.filter(\.isIgnoredOnCommit)
             let conflictedTargets = targets.filter(\.isConflicted)
             let hasLocked = targets.contains(where: \.lockToken)
 
@@ -408,31 +640,45 @@ struct ChangesView: View {
                     Task { await WCActions.update(wc, paths: ps, ops: ops) }
                 }
 
-                if !addToIgnoreOnCommitTargets.isEmpty {
-                    let title = addToIgnoreOnCommitTargets.count > 1
-                        ? L("提交时忽略 (ignore-on-commit) (\(addToIgnoreOnCommitTargets.count) 项)",
-                            "Ignore on Commit (\(addToIgnoreOnCommitTargets.count) items)")
-                        : L("提交时忽略 (ignore-on-commit)", "Ignore on Commit (ignore-on-commit)")
-                    Button(title) {
-                        let ps = addToIgnoreOnCommitTargets.map(\.path)
-                        Task {
-                            if await ops.quick({ try await $0.changelistAdd(StatusEntry.ignoreOnCommitChangelist, paths: ps) }) {
-                                for p in ps { wc.checked.remove(p) }
-                                await wc.reload(ops)
+                if !versionedFiles.isEmpty {
+                    let clMenuTitle = versionedFiles.count > 1
+                        ? L("变更列表 (\(versionedFiles.count) 项)", "Changelist (\(versionedFiles.count) items)")
+                        : L("变更列表 (Changelist)", "Changelist")
+                    Menu(clMenuTitle) {
+                        Button(L("新建分组并移入…", "New Changelist…")) {
+                            promptNewChangelist(for: versionedFiles)
+                        }
+                        if !allCustomChangelistNames.isEmpty {
+                            Divider()
+                            ForEach(allCustomChangelistNames, id: \.self) { clName in
+                                let allInGroup = versionedFiles.allSatisfy { $0.changelist == clName }
+                                Button {
+                                    moveToChangelist(clName, files: versionedFiles)
+                                } label: {
+                                    if allInGroup {
+                                        Label(clName, systemImage: "checkmark")
+                                    } else {
+                                        Text(clName)
+                                    }
+                                }
+                                .disabled(allInGroup)
                             }
                         }
-                    }
-                }
-                if !removeFromIgnoreOnCommitTargets.isEmpty {
-                    let title = removeFromIgnoreOnCommitTargets.count > 1
-                        ? L("移出「提交时忽略」列表 (\(removeFromIgnoreOnCommitTargets.count) 项)",
-                            "Remove from Ignore on Commit (\(removeFromIgnoreOnCommitTargets.count) items)")
-                        : L("移出「提交时忽略」列表", "Remove from Ignore on Commit")
-                    Button(title) {
-                        let ps = removeFromIgnoreOnCommitTargets.map(\.path)
-                        Task {
-                            if await ops.quick({ try await $0.changelistRemove(ps) }) {
-                                await wc.reload(ops)
+                        Divider()
+                        if !addToIgnoreOnCommitTargets.isEmpty {
+                            Button(L("提交时忽略 (ignore-on-commit)", "Ignore on Commit (ignore-on-commit)")) {
+                                moveToChangelist(StatusEntry.ignoreOnCommitChangelist, files: addToIgnoreOnCommitTargets)
+                            }
+                        }
+                        let inAnyChangelist = versionedFiles.filter { $0.changelist != nil }
+                        if !inAnyChangelist.isEmpty {
+                            Button(L("移回默认变更列表", "Move to Default Changelist")) {
+                                let ps = inAnyChangelist.map(\.path)
+                                Task {
+                                    if await ops.quick({ try await $0.changelistRemove(ps) }) {
+                                        await wc.reload(ops)
+                                    }
+                                }
                             }
                         }
                     }
@@ -520,6 +766,76 @@ struct ChangesView: View {
                 Button(L("在 Finder 中显示", "Reveal in Finder")) { Shell.revealInFinder(first.path) }
                 Button(L("复制相对路径", "Copy Relative Path")) { Shell.copy(first.relativePath) }
                 Button(L("复制完整路径", "Copy Full Path")) { Shell.copy(first.path) }
+            }
+        }
+    }
+
+    private func promptNewChangelist(for files: [StatusEntry]) {
+        guard !files.isEmpty else { return }
+        guard let raw = AuthPrompter.input(
+            L("新建变更列表分组", "New Changelist Group"),
+            detail: L("输入分组名称（例如「紧急修复-登录」「报表重构」），将把选中的 \(files.count) 个文件归入该分组。底层采用原生 svn changelist，与 IDEA / 命令行完全互通：",
+                      "Enter a group name (e.g. \"hotfix-login\", \"report-refactor\") to group \(files.count) file(s). Backed by native svn changelist (interoperable with IDEA & CLI):"),
+            defaultValue: "",
+            ok: L("创建并移入", "Create & Move")
+        ) else { return }
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        moveToChangelist(name, files: files)
+    }
+
+    private func moveToChangelist(_ name: String, files: [StatusEntry]) {
+        let ps = files.map(\.path)
+        guard !ps.isEmpty else { return }
+        let isIgnore = (name == StatusEntry.ignoreOnCommitChangelist)
+        let movedOutOfIgnore = files.filter { $0.isIgnoredOnCommit && $0.effective.isCommittable }.map(\.path)
+        Task {
+            if await ops.quick({ try await $0.changelistAdd(name, paths: ps) }) {
+                if isIgnore {
+                    for p in ps { wc.checked.remove(p) }
+                } else {
+                    collapsedChangelists.remove(name)
+                    for p in movedOutOfIgnore { wc.checked.insert(p) }
+                }
+                await wc.reload(ops)
+            }
+        }
+    }
+
+    private func renameChangelist(_ oldName: String) {
+        let members = wc.entries.filter { $0.changelist == oldName && !$0.isDirectory }
+        guard !members.isEmpty else { return }
+        guard let raw = AuthPrompter.input(
+            L("重命名变更列表分组", "Rename Changelist Group"),
+            detail: L("将该分组下全部 \(members.count) 个文件移至新的分组名：", "Move all \(members.count) file(s) in this group to a new changelist name:"),
+            defaultValue: oldName,
+            ok: L("重命名", "Rename")
+        ) else { return }
+        let newName = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !newName.isEmpty, newName != oldName else { return }
+        let ps = members.map(\.path)
+        let wasCollapsed = collapsedChangelists.contains(oldName)
+        Task {
+            if await ops.quick({ try await $0.changelistAdd(newName, paths: ps) }) {
+                collapsedChangelists.remove(oldName)
+                if newName == StatusEntry.ignoreOnCommitChangelist {
+                    for p in ps { wc.checked.remove(p) }
+                } else if wasCollapsed {
+                    collapsedChangelists.insert(newName)
+                }
+                await wc.reload(ops)
+            }
+        }
+    }
+
+    private func ungroupChangelist(_ name: String) {
+        let members = wc.entries.filter { $0.changelist == name && !$0.isDirectory }
+        guard !members.isEmpty else { return }
+        let ps = members.map(\.path)
+        Task {
+            if await ops.quick({ try await $0.changelistRemove(ps) }) {
+                collapsedChangelists.remove(name)
+                await wc.reload(ops)
             }
         }
     }
@@ -702,6 +1018,98 @@ private struct WorkingCopyCommitBox: View {
 
 private enum FolderCheckState { case unchecked, mixed, checked }
 
+private struct ChangelistSectionHeader: View {
+    let title: String
+    let icon: String
+    let tint: Color
+    let totalCount: Int
+    let checkedCount: Int
+    let isExpanded: Bool
+    let checkState: FolderCheckState
+    let isCustomGroup: Bool
+    let onToggleExpand: () -> Void
+    let onToggleCheck: () -> Void
+    let onCheckOnly: () -> Void
+    let onUncheckGroup: () -> Void
+    let onRename: (() -> Void)?
+    let onUngroup: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button(action: onToggleExpand) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 12, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onToggleCheck) {
+                Image(systemName: checkState == .checked ? "checkmark.square.fill" : (checkState == .mixed ? "minus.square.fill" : "square"))
+                    .font(.system(size: 13))
+                    .foregroundStyle(checkState == .unchecked ? Color.secondary : Color.accentColor)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(checkState == .checked ? L("取消勾选本组", "Uncheck group") : L("勾选本组全部", "Check all in group"))
+
+            Image(systemName: icon)
+                .font(.caption2)
+                .foregroundStyle(tint)
+
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .contentShape(Rectangle())
+                .onTapGesture { onToggleExpand() }
+
+            Text(checkedCount > 0 && checkedCount < totalCount ? "\(checkedCount)/\(totalCount)" : "\(totalCount)")
+                .font(.caption2).monospacedDigit()
+                .padding(.horizontal, 5).padding(.vertical, 0.5)
+                .background(isCustomGroup ? tint.opacity(0.16) : Color.secondary.opacity(0.16), in: Capsule())
+                .foregroundStyle(isCustomGroup ? tint : .secondary)
+
+            Spacer(minLength: 4)
+
+            Button(L("仅勾本组", "Only")) {
+                onCheckOnly()
+            }
+            .buttonStyle(.plain)
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 6).padding(.vertical, 1.5)
+            .background(Color.accentColor.opacity(0.12), in: Capsule())
+            .foregroundStyle(Color.accentColor)
+            .help(L("取消勾选其他分组，只勾选「\(title)」准备单独提交", "Uncheck other groups and check only \"\(title)\""))
+
+            if isCustomGroup {
+                Menu {
+                    Button(L("仅勾选本组", "Check Only This Group")) { onCheckOnly() }
+                    Button(L("取消勾选本组", "Uncheck This Group")) { onUncheckGroup() }
+                    Divider()
+                    if let onRename {
+                        Button(L("重命名分组…", "Rename Group…")) { onRename() }
+                    }
+                    if let onUngroup {
+                        Button(L("解散分组（移回默认）", "Ungroup (Move to Default)"), role: .destructive) { onUngroup() }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+        }
+        .padding(.top, 4)
+        .padding(.bottom, 1)
+    }
+}
+
 private struct FolderTreeRow: View {
     let folder: ChangeTreeItem.Folder
     let checkState: FolderCheckState
@@ -767,6 +1175,7 @@ private struct StatusRow: View {
     let entry: StatusEntry
     var displayName: String? = nil
     var indentLevel: Int = 0
+    var showChangelistBadge: Bool = true
     @Binding var isChecked: Bool
 
     var body: some View {
@@ -806,7 +1215,7 @@ private struct StatusRow: View {
                     .help(L("远程已被 \(ro) 锁定", "Locked remotely by \(ro)"))
             }
 
-            if let cl = entry.changelist, !cl.isEmpty {
+            if showChangelistBadge, let cl = entry.changelist, !cl.isEmpty {
                 Text(cl)
                     .font(.caption2)
                     .padding(.horizontal, 5).padding(.vertical, 1)

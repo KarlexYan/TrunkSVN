@@ -67,13 +67,13 @@ struct HelpView: View {
             case .statusBadges:
                 return "状态 图标 角标 颜色 红点 蓝标 黄三角 322 incoming 冲突雷达 雷达 radar modified added deleted conflicted unversioned missing ignored locked"
             case .commitAndIgnore:
-                return "提交 commit 防呆 安检 guard 前缀 feat fix 大文件 密钥 调试 console.log println 还原 revert 删除 delete 保留本地 忽略 ignore svn:ignore ignore-on-commit changelist auth.key application.properties 批量 勾选 树形 目录树 tree diff 词级 空白 横向滚动 换行"
+                return "提交 commit 防呆 安检 guard 前缀 feat fix 大文件 密钥 调试 console.log println 还原 revert 删除 delete 保留本地 忽略 ignore svn:ignore ignore-on-commit changelist 变更列表 分组 多任务 仅勾本组 auth.key application.properties 批量 勾选 树形 目录树 tree diff 词级 空白 横向滚动 换行"
             case .conflicts:
                 return "冲突 conflict 雷达 radar 更新前预览 仅拉取安全项 合并 merge 编辑器 逐块 mine theirs base 标记 乱码 gbk gb18030 utf-8 树冲突 tree conflict 外部编辑器 vscode idea"
             case .branchAndMerge:
                 return "分支 branch 标签 tag 切换 switch 合并 merge dry-run 预演 可合并版本 eligible"
             case .advancedTools:
-                return "日志 log 增量包 变更包 补丁 patch zip changelog 仓库浏览器 repo browser 收藏 别名 alias 中文 url 对比 compare diff summarize"
+                return "日志 log 追溯 blame annotate 作者 热力图 heatmap 回溯 上一版本 增量包 变更包 补丁 patch zip changelog 仓库浏览器 repo browser 收藏 别名 alias 中文 url 对比 compare diff summarize"
             case .maintenanceAndAuth:
                 return "清理 cleanup 锁 lock steal break 重定位 relocate 换ip tls 1.0 1.1 ssl 证书 certificate 钥匙串 keychain 弹窗 本机签名 codesign"
             case .shortcutsAndFinder:
@@ -275,13 +275,19 @@ struct HelpView: View {
                 bullet(L("提交前防呆安检 (Pre-Commit Guard)：点「提交」前自动毫秒级检查勾选文件，拦截残留冲突标记（<<<<<<<）、疑似密钥/本地私有配置（.env / *.key / local.properties）、超大文件及调试打印语句；发现风险时可一键移入 ignore-on-commit 或跳过风险项仅提交安全文件（可在设置 → 通用中按项开关）。", "Pre-Commit Guard: scans checked files before committing to catch leftover conflict markers, secrets/local configs, oversized files, and debug statements — with one-click skip or ignore-on-commit."))
             }
 
+            HelpCard(title: L("多任务自定义变更列表（Changelist 分组）", "Multi-Task Custom Changelist Groups")) {
+                bullet(L("适用场景：同时在开发新需求又插队修线上 Bug 时，可右键已版本化文件 →「变更列表 → 新建分组并移入…」，将改动按任务名分拆成多个可折叠分组。", "When juggling multiple tasks (e.g. a feature + an urgent hotfix), right-click tracked files → Changelist → New Changelist… to organize edits into collapsible groups."))
+                bullet(L("一键按组提交：每个分组标题栏均带三态勾选框与「仅勾本组」按钮，点一下即可取消其他分组勾选、只提交当前任务，再也不用从几十个文件里逐个挑勾。", "One-click scoped commit: every group header has a tri-state checkbox and an \"Only\" button to check exclusively that group before committing."))
+                bullet(L("支持分组重命名与解散：点分组标题右侧 ⋯ 菜单可随时重命名分组或解散移回默认列表；底层完全走原生 svn changelist，与 IntelliJ IDEA、命令行及其他 SVN 客户端 100% 互通。", "Rename or ungroup anytime via the ⋯ menu on the group header. Backed by native svn changelist for full interoperability with IntelliJ IDEA and the svn CLI."))
+            }
+
             HelpCard(title: L("两种「忽略」千万别搞混！", "Two Ways to Ignore Files — Crucial Difference")) {
                 termRow(L("svn:ignore（未入库文件）", "svn:ignore (Untracked Files)"),
                         L("适用：还没提交到仓库的编译产物、日志、缓存（如 target/、node_modules/、*.log）。勾选「未版本化」后右键 →「添加到忽略列表 (svn:ignore)」，然后提交父目录属性变更，全团队生效。",
                           "For untracked build outputs, logs, or caches. Right-click an unversioned item → Add to Ignore List (svn:ignore), then commit the parent folder."))
                 termRow(L("ignore-on-commit（已入库配置）", "ignore-on-commit (Tracked Local Configs)"),
-                        L("适用：已经在远程 SVN 仓库里、但你本机改过又不想提交的文件（如 auth.key、application.properties）。右键 →「提交时忽略 (ignore-on-commit)」，文件移入底部折叠组，永不自动勾选、不影响他人，底层走原生 svn changelist，与主流 SVN 客户端、IDEA 及命令行完全互通。",
-                          "For already-versioned config files (e.g. auth.key) you customize locally. Right-click → Ignore on Commit to move into a collapsible section that is never auto-checked and compatible with all SVN clients."))
+                        L("适用：已经在远程 SVN 仓库里、但你本机改过又不想提交的文件（如 auth.key、application.properties）。右键 →「变更列表 → 提交时忽略 (ignore-on-commit)」，文件移入底部折叠组，永不自动勾选、不影响他人，底层走原生 svn changelist，与主流 SVN 客户端、IDEA 及命令行完全互通。",
+                          "For already-versioned config files (e.g. auth.key) you customize locally. Right-click → Changelist → Ignore on Commit to move into a collapsible section that is never auto-checked and compatible with all SVN clients."))
             }
 
             GuideCallout(
@@ -360,6 +366,12 @@ struct HelpView: View {
 
     private var advancedToolsSection: some View {
         VStack(alignment: .leading, spacing: 14) {
+            HelpCard(title: L("逐行代码追溯（Blame / Annotate + 时间热力图）", "Line-by-Line Annotation (Blame / Annotate + Heatmap)")) {
+                bullet(L("三大入口随处可查：在「变更列表」右键文件、「日志」右键某次提交的变更文件，或在「仓库浏览器」免检出直接右键远程文件 →「追溯作者 (Blame / Annotate)」即可打开独立追溯窗口。", "Three entry points: right-click any file in Changes, Log changed-files, or Repo Browser (no checkout needed!) → Annotate / Blame."))
+                bullet(L("时间热力图与本地标识：左侧按修改时间冷暖着色（蓝=早期老代码、青=中期、橙=近期热点、绿=本地未提交改动），连续同版本行自动合并视觉块，一眼锁定最近动过的代码。", "Recency heatmap: color-coded from cool blue (oldest) through teal to warm orange (most recent), with green highlighting uncommitted local edits."))
+                bullet(L("点击联动 + 一键回溯上一版本 (rN-1)：点击任意行自动高亮同版本所有代码行，并在底栏展示完整提交说明；遇到仅改了格式或重构的提交，可勾选「忽略空白」或直接点「回溯到 rN-1」层层追踪原始作者。", "Click-to-inspect & step back to rN-1: click any line to highlight sibling lines and read the full commit message; toggle Ignore Space (-x -w) or click \"Annotate rN-1\" to trace past refactoring commits."))
+            }
+
             HelpCard(title: L("一键导出增量变更包（发补丁/上线交付神器）", "One-Click Incremental Patch Package Export")) {
                 bullet(L("1. 在工作副本顶部切到「日志」，或在侧边栏/仓库浏览器右键任意目录选「显示日志」。", "1. Switch to the Log tab (or right-click any repo/folder → Show Log)."))
                 bullet(L("2. 用 ⌘ / ⇧ 多选本次需求对应的若干次提交，点击右上角「导出增量包…」（也可直接在弹窗里输入 r起 → r止 区间）。", "2. Multi-select the revisions with ⌘/⇧ and click \"Export Patch…\" (or enter a revision range)."))

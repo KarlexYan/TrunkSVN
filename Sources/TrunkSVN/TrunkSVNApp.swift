@@ -184,6 +184,14 @@ struct TrunkSVNApp: App {
         }
         .defaultSize(width: 1020, height: 660)
 
+        WindowGroup(L("代码追溯 (Blame / Annotate)", "Annotate / Blame"), for: BlameTarget.self) { $target in
+            if let target {
+                BlameWindowView(target: target)
+                    .environment(model)
+            }
+        }
+        .defaultSize(width: 1100, height: 700)
+
         MenuBarExtra(isInserted: Bindable(model).showMenuBarIcon) {
             MenuBarView()
                 .environment(model)

@@ -218,14 +218,16 @@ public final class SVNClient: Sendable {
 
     /// 读取日志；startRevision 为 nil 时从 HEAD 开始倒序
     public func log(_ target: String, limit: Int = 100, startRevision: Int? = nil, endRevision: Int? = nil,
-                    verbose: Bool = true, stopOnCopy: Bool = false, authURL: String? = nil) async throws -> [LogEntry] {
+                    verbose: Bool = true, stopOnCopy: Bool = false, pegRevision: Int? = nil, authURL: String? = nil) async throws -> [LogEntry] {
         var args = ["log", "--xml", "-l", String(limit)]
         if verbose { args.append("-v") }
         if stopOnCopy { args.append("--stop-on-copy") }
         let start = startRevision.map(String.init) ?? "HEAD"
         let end = endRevision.map(String.init) ?? "1"
         args += ["-r", "\(start):\(end)"]
-        args.append(target.contains("://") ? target : Self.pegSafe(target))
+        var t = target.contains("://") ? target : Self.pegSafe(target)
+        if let pegRevision { t = target + "@\(pegRevision)" }
+        args.append(t)
         let r = try await run(args, authURL: authURL ?? (target.contains("://") ? target : nil))
         return try SVNParsers.log(r.stdout)
     }
@@ -238,6 +240,34 @@ public final class SVNClient: Sendable {
         if let pegRevision { t = target + "@\(pegRevision)" }
         args.append(t)
         return try await run(args, authURL: authURL ?? (target.contains("://") ? target : nil)).stdout
+    }
+
+    /// 逐行代码追溯（svn blame --xml + 文件正文，支持工作副本未提交改动、历史版本及远程仓库 URL）
+    public func blame(_ target: String, revision: Revision? = nil, pegRevision: Int? = nil,
+                      ignoreWhitespace: Bool = false, authURL: String? = nil) async throws -> BlameResult {
+        var args = ["blame", "--xml"]
+        if ignoreWhitespace { args += ["-x", "-w"] }
+        if let revision { args += ["-r", revision.arg] }
+        var t = target.contains("://") ? target : Self.pegSafe(target)
+        if let pegRevision { t = target + "@\(pegRevision)" }
+        args.append(t)
+        let effectiveAuth = authURL ?? (target.contains("://") ? target : nil)
+
+        let isLocalWorking = !target.contains("://")
+            && revision == nil
+            && pegRevision == nil
+            && FileManager.default.fileExists(atPath: target)
+
+        let finalArgs = args
+        async let blameCmd = run(finalArgs, authURL: effectiveAuth)
+        let contentData: Data
+        if isLocalWorking {
+            contentData = (try? Data(contentsOf: URL(fileURLWithPath: target))) ?? Data()
+        } else {
+            contentData = try await cat(target, revision: revision, pegRevision: pegRevision, authURL: effectiveAuth)
+        }
+        let r = try await blameCmd
+        return try SVNParsers.blame(r.stdout, contentData: contentData)
     }
 
     public func diffText(_ args: [String], authURL: String? = nil) async throws -> String {

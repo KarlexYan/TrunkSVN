@@ -280,7 +280,44 @@ struct Smoke {
         check(foundIssues.contains { if case .conflictMarkers = $0.kind { return true }; return false }, "拦截残留冲突标记")
         check(foundIssues.contains { if case .debugStatements = $0.kind { return true }; return false }, "提示调试打印语句 System.out.println")
 
-        print("15. 错误处理")
+        print("15. 逐行代码追溯 (svn blame) 与多任务自定义变更列表")
+        let blameFile = wc + "/blame-demo.txt"
+        try "line 1\nline 2\n".write(toFile: blameFile, atomically: true, encoding: .utf8)
+        try await c.add([blameFile])
+        let revB1 = try await c.commit([blameFile], message: "blame rev 1", authURL: nil)
+        try "line 1\nline 2 edited\nline 3\n".write(toFile: blameFile, atomically: true, encoding: .utf8)
+        let revB2 = try await c.commit([blameFile], message: "blame rev 2", authURL: nil)
+        // 再加一行未提交的本地修改
+        try "line 1\nline 2 edited\nline 3\nlocal uncommitted line\n".write(toFile: blameFile, atomically: true, encoding: .utf8)
+        let blameWorking = try await c.blame(blameFile)
+        check(!blameWorking.isBinary && blameWorking.lines.count == 4, "blame 工作副本返回 4 行：\(blameWorking.lines.count)")
+        check(blameWorking.lines[0].revision == revB1 && blameWorking.lines[0].text == "line 1",
+              "第 1 行归属 r\(revB1 ?? 0)：\(blameWorking.lines[0])")
+        check(blameWorking.lines[1].revision == revB2 && blameWorking.lines[1].text == "line 2 edited",
+              "第 2 行归属 r\(revB2 ?? 0)：\(blameWorking.lines[1])")
+        check(blameWorking.lines[3].revision == nil && blameWorking.lines[3].text == "local uncommitted line",
+              "第 4 行本地未提交改动 revision 为 nil")
+        if let r1 = revB1 {
+            let blamePrev = try await c.blame(blameFile, revision: .number(r1))
+            check(blamePrev.lines.count == 2 && blamePrev.lines[1].text == "line 2",
+                  "回溯历史版本 r\(r1) 成功：\(blamePrev.lines.map(\.text))")
+        }
+        // 自定义变更列表分组 & 重命名 & 解散
+        try await c.changelistAdd("task-login-fix", paths: [blameFile])
+        var stCL = try await c.status(wc)
+        check(stCL.first(where: { $0.path == blameFile })?.changelist == "task-login-fix",
+              "已移入自定义分组 task-login-fix")
+        try await c.changelistAdd("task-hotfix-v2", paths: [blameFile])
+        stCL = try await c.status(wc)
+        check(stCL.first(where: { $0.path == blameFile })?.changelist == "task-hotfix-v2",
+              "变更列表重命名后归属 task-hotfix-v2")
+        try await c.changelistRemove([blameFile])
+        stCL = try await c.status(wc)
+        check(stCL.first(where: { $0.path == blameFile })?.changelist == nil,
+              "解散分组后移回默认变更列表")
+        try await c.revert([blameFile])
+
+        print("16. 错误处理")
         do {
             _ = try await c.info(base + "/not-a-wc")
             check(false, "非工作副本应报错")

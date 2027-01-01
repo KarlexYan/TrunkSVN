@@ -336,6 +336,16 @@ struct LogView: View {
                         }
                     }
                 }
+                Button(L("追溯 r\(rev) 作者 (Blame)", "Annotate / Blame at r\(rev)")) {
+                    openWindow(value: BlameTarget(
+                        target: fileURL,
+                        title: fileURL.lastURLComponent,
+                        revision: rev,
+                        pegRevision: rev,
+                        authURL: root,
+                        wcPath: target.wcPath
+                    ))
+                }
             }
             Button(L("显示此路径的日志", "Show Log for Path")) {
                 openWindow(value: LogTarget(target: fileURL, title: fileURL.lastURLComponent, wcPath: target.wcPath))

@@ -24,11 +24,12 @@ A free, lightweight, native macOS Subversion (SVN) client built with SwiftUI —
   - **Word-Level Side-by-Side Diff**: Inline token highlighting for changed lines, plus toggles for **Changes Only**, **Ignore Whitespace**, and **Line Wrap vs. Synchronized Horizontal Scroll** (with pinned line numbers), backed by off-main-thread precomputation and a 48-entry LRU cache;
   - Selective commit (auto-add unversioned & auto-delete missing), batch right-click actions across all checked items, quick commit prefix chips (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`), commit message history reuse, and live output progress sheet;
   - **Pre-Commit Guard**: Automatically scans checked files before committing to catch unresolved conflict markers (`<<<<<<<`), secrets or local-only configs (`.env`, `*.key`, `local.properties`), oversized files (configurable threshold), and debug statements — letting you one-click move configs to `ignore-on-commit` or commit only safe items;
-  - **Native `ignore-on-commit` Changelist**: Right-click any versioned local config file (e.g. `auth.key`, `application.properties`) to move it into a collapsible *Ignore on Commit* section — never auto-checked on commit, excluded from sidebar/Finder warning badges, and backed by native `svn changelist` for full interoperability with other SVN clients, IDEs, and the CLI.
+  - **Multi-Task Custom Changelists & `ignore-on-commit`**: Right-click tracked files to create collapsible custom changelist groups (complete with tri-state checkboxes, one-click **"Only"** group selection, rename, and ungroup), alongside the built-in *Ignore on Commit* (`ignore-on-commit`) group that is never auto-checked or counted in warning badges — backed 100% by native `svn changelist` for seamless interoperability with IntelliJ IDEA, other SVN clients, and the CLI.
 - **Pre-Update Conflict Radar & Built-in Conflict Merge Editor**:
   - **Conflict Radar (Pre-Update Preview)**: Click the blue `↓N` badge in the sidebar or header (or the toolbar antenna icon) to scan incoming remote updates before pulling — likely conflicts where both local and remote changed are pinned in orange, with live **"My Local vs. Remote HEAD"** word-level diffs and one-click **"Pull Safe Items Only"**;
   - **Built-in Conflict Merge Editor & External Editor Integration**: Built-in monospace code conflict editor (`<<<<<<< / ======= / >>>>>>>` highlighting, jump-to-next, undo/redo, lossless UTF-8 / GB18030 saving, remaining-marker warnings) plus a visual per-hunk merge view, direct tree-conflict editing, and one-click external IDE launch (IntelliJ IDEA, VS Code, Cursor, Xcode, etc.).
 - **Built for Real-World SVN Teams**:
+  - **Line-by-Line Annotation (`svn blame` / Annotate + Heatmap)**: Launch a dedicated annotation window from Changes, Log changed-files, or directly inside **Repo Browser (no checkout required)** — featuring a recency heatmap (blue → teal → orange, plus green for local uncommitted lines), click-to-highlight sibling lines with live commit message inspection, Ignore Whitespace (`-x -w`), and one-click **Annotate `rN-1`** to step back past refactoring commits.
   - **One-Click Incremental Patch Package Export**: Select specific revisions or a revision range (`rStart → rEnd`) to export only added/modified files preserving the original directory hierarchy, complete with `CHANGELOG.txt` (including deleted files to clean up) and an optional `.zip` archive.
   - **Full-Featured Repo Browser**: Browse remote repositories without checking out, navigate breadcrumbs, inspect specific revisions, preview files, create folders, copy (branch/tag), move/rename, delete, export, and **bookmark URLs with custom aliases** — with automatic decoding of UTF-8 / non-ASCII URLs in the address bar, breadcrumbs, and history.
   - **Cross-Branch / Cross-Revision Compare**: Summarize all differences between any two branches, tags, or revisions (`svn diff --summarize`), inspect side-by-side diffs, and export the diff directly as an incremental patch package.
@@ -90,17 +91,7 @@ cp -R dist/TrunkSVN.app /Applications/
 
 ## Roadmap
 
-- [x] Finder Sync Extension (icon overlay badges & Finder right-click SVN menu)
-- [x] Light / Dark / Follow System appearance switcher
-- [x] macOS 26/27 Liquid Glass UI redesign
-- [x] Built-in text conflict merge editor (per-hunk merge & original encoding preservation) and external editor integration
-- [x] Native `ignore-on-commit` changelist support
-- [x] One-click local code signing (persistent Keychain trust without a paid Developer ID)
-- [x] Word-level diff (ignore whitespace & synced h-scroll), compact tree view & pre-update Conflict Radar
-- [x] Built-in searchable Help Center & first-launch interactive onboarding guide
-- [x] Pre-Commit Guard & in-app automatic GitHub Release update checker
 - [ ] Local Stash / Shelf (Git-stash style) and `.patch` / `.diff` export & apply
-- [ ] Line-by-line annotation (`svn blame` heatmap view)
 - [ ] External third-party Diff / Merge tool integration (Beyond Compare, Kaleidoscope, FileMerge)
 - [ ] Homebrew Cask formula
 

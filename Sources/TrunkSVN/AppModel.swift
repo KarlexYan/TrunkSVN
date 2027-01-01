@@ -25,6 +25,16 @@ struct RemoteCompareTarget: Codable, Hashable {
     var newRev: String = "HEAD"
 }
 
+/// 代码追溯（svn blame / Annotate）窗口参数
+struct BlameTarget: Codable, Hashable {
+    var target: String        // 本地路径或远程 URL
+    var title: String
+    var revision: Int? = nil
+    var pegRevision: Int? = nil
+    var authURL: String? = nil
+    var wcPath: String? = nil
+}
+
 enum SidebarItem: Hashable {
     case workingCopy(UUID)
     case repoBrowser(String?)

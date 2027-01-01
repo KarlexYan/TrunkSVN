@@ -266,6 +266,11 @@ struct RepoBrowserView: View {
         }
     }
 
+    private var parsedRevisionNumber: Int? {
+        if case .number(let n) = parsedRevision { return n }
+        return nil
+    }
+
     @ViewBuilder
     private func entryMenu(_ entry: ListEntry) -> some View {
         let itemURL = currentURL.appendingURLPath(entry.name)
@@ -274,6 +279,17 @@ struct RepoBrowserView: View {
             Button(L("检出 (Checkout)…", "Checkout…")) { checkoutURL = CheckoutRequest(url: itemURL) }
         } else {
             Button(L("预览内容", "Preview")) { preview(entry, url: itemURL) }
+            Button(L("追溯作者 (Blame / Annotate)", "Annotate / Blame")) {
+                let revNum = parsedRevisionNumber
+                openWindow(value: BlameTarget(
+                    target: itemURL,
+                    title: entry.name,
+                    revision: revNum,
+                    pegRevision: revNum,
+                    authURL: itemURL,
+                    wcPath: nil
+                ))
+            }
             Button(L("用默认应用打开", "Open with Default App")) {
                 Task {
                     if let data = await ops.fetch({ try await $0.cat(itemURL, revision: parsedRevision, authURL: itemURL) }) {
