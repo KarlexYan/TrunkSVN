@@ -48,7 +48,18 @@ public enum TextDecoding {
     }
 }
 
-/// 左右对比用的行级 diff
+/// 修改行内的词级高亮片段
+public struct InlineDiffSpan: Hashable, Sendable {
+    public var text: String
+    public var isHighlighted: Bool
+
+    public init(text: String, isHighlighted: Bool) {
+        self.text = text
+        self.isHighlighted = isHighlighted
+    }
+}
+
+/// 左右对比用的行级 + 词级 diff
 public struct DiffRow: Identifiable, Hashable, Sendable {
     public enum Kind: Sendable { case same, added, removed, changed }
     public var id: Int
@@ -57,6 +68,30 @@ public struct DiffRow: Identifiable, Hashable, Sendable {
     public var left: String?
     public var rightNumber: Int?
     public var right: String?
+    /// 仅在 `.changed` 行存在：左侧被删除/改动的词级片段
+    public var leftSpans: [InlineDiffSpan]?
+    /// 仅在 `.changed` 行存在：右侧新增/改动的词级片段
+    public var rightSpans: [InlineDiffSpan]?
+
+    public init(
+        id: Int,
+        kind: Kind,
+        leftNumber: Int?,
+        left: String?,
+        rightNumber: Int?,
+        right: String?,
+        leftSpans: [InlineDiffSpan]? = nil,
+        rightSpans: [InlineDiffSpan]? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.leftNumber = leftNumber
+        self.left = left
+        self.rightNumber = rightNumber
+        self.right = right
+        self.leftSpans = leftSpans
+        self.rightSpans = rightSpans
+    }
 }
 
 public enum LineDiff {
@@ -67,9 +102,32 @@ public enum LineDiff {
         return arr.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
     }
 
-    public static func rows(old: String, new: String) -> [DiffRow] {
+    /// 归一化单行空白：去除首尾空白并将内部连续空格/Tab 折叠为单空格
+    public static func normalizeWhitespace(_ s: String) -> String {
+        var out = ""
+        out.reserveCapacity(s.count)
+        var inSpace = false
+        var started = false
+        for ch in s {
+            if ch == " " || ch == "\t" || ch == "\r" {
+                if started { inSpace = true }
+            } else {
+                if inSpace {
+                    out.append(" ")
+                    inSpace = false
+                }
+                out.append(ch)
+                started = true
+            }
+        }
+        return out
+    }
+
+    public static func rows(old: String, new: String, ignoreWhitespace: Bool = false) -> [DiffRow] {
         let a = lines(old), b = lines(new)
-        let diff = b.difference(from: a)
+        let aCmp = ignoreWhitespace ? a.map(normalizeWhitespace) : a
+        let bCmp = ignoreWhitespace ? b.map(normalizeWhitespace) : b
+        let diff = bCmp.difference(from: aCmp)
         var removed = Set<Int>(), inserted = Set<Int>()
         for change in diff {
             switch change {
@@ -78,12 +136,27 @@ public enum LineDiff {
             }
         }
         var rows: [DiffRow] = []
-        var i = 0, j = 0
+        rows.reserveCapacity(max(a.count, b.count))
         func add(_ k: DiffRow.Kind, _ li: Int?, _ ri: Int?) {
-            rows.append(DiffRow(id: rows.count, kind: k,
-                                leftNumber: li.map { $0 + 1 }, left: li.map { a[$0] },
-                                rightNumber: ri.map { $0 + 1 }, right: ri.map { b[$0] }))
+            var lSpans: [InlineDiffSpan]? = nil
+            var rSpans: [InlineDiffSpan]? = nil
+            if k == .changed, let li, let ri {
+                let inline = inlineDiff(old: a[li], new: b[ri], ignoreWhitespace: ignoreWhitespace)
+                lSpans = inline.left
+                rSpans = inline.right
+            }
+            rows.append(DiffRow(
+                id: rows.count,
+                kind: k,
+                leftNumber: li.map { $0 + 1 },
+                left: li.map { a[$0] },
+                rightNumber: ri.map { $0 + 1 },
+                right: ri.map { b[$0] },
+                leftSpans: lSpans,
+                rightSpans: rSpans
+            ))
         }
+        var i = 0, j = 0
         while i < a.count || j < b.count {
             var rs: [Int] = [], ins: [Int] = []
             while i < a.count, removed.contains(i) { rs.append(i); i += 1 }
@@ -101,6 +174,93 @@ public enum LineDiff {
             for k in paired..<ins.count { add(.added, nil, ins[k]) }
         }
         return rows
+    }
+
+    /// 词级行内 Diff：将标识符/数字/空白分别视作词元，精准定位单行中真正改动的词块
+    public static func inlineDiff(old: String, new: String, ignoreWhitespace: Bool = false) -> (left: [InlineDiffSpan]?, right: [InlineDiffSpan]?) {
+        let oldExpanded = old.replacingOccurrences(of: "\t", with: "    ")
+        let newExpanded = new.replacingOccurrences(of: "\t", with: "    ")
+        // 超长压缩行（如 minified JS）跳过行内 diff 避免开销
+        guard oldExpanded.count <= 1200, newExpanded.count <= 1200 else { return (nil, nil) }
+
+        let a = tokenize(oldExpanded)
+        let b = tokenize(newExpanded)
+        guard a.count <= 450, b.count <= 450 else { return (nil, nil) }
+
+        let aCmp = ignoreWhitespace ? a.map { isWhitespaceToken($0) ? " " : $0 } : a
+        let bCmp = ignoreWhitespace ? b.map { isWhitespaceToken($0) ? " " : $0 } : b
+        let diff = bCmp.difference(from: aCmp)
+        var removed = Set<Int>(), inserted = Set<Int>()
+        for change in diff {
+            switch change {
+            case .remove(let o, _, _):
+                if !(ignoreWhitespace && isWhitespaceToken(a[o])) { removed.insert(o) }
+            case .insert(let o, _, _):
+                if !(ignoreWhitespace && isWhitespaceToken(b[o])) { inserted.insert(o) }
+            }
+        }
+
+        if removed.isEmpty && inserted.isEmpty { return (nil, nil) }
+
+        // 若两行几乎完全不同（非空白相同词元太少且改动占比超过 85%），退回柔和整行底色更清爽
+        let nonWsA = a.indices.filter { !isWhitespaceToken(a[$0]) }
+        let nonWsB = b.indices.filter { !isWhitespaceToken(b[$0]) }
+        let unchangedNonWs = nonWsA.filter { !removed.contains($0) }.count
+        let totalNonWs = max(nonWsA.count + nonWsB.count, 1)
+        let changedNonWs = nonWsA.filter { removed.contains($0) }.count + nonWsB.filter { inserted.contains($0) }.count
+        if unchangedNonWs < 2 && Double(changedNonWs) / Double(totalNonWs) > 0.85 {
+            return (nil, nil)
+        }
+
+        return (mergeSpans(tokens: a, highlighted: removed), mergeSpans(tokens: b, highlighted: inserted))
+    }
+
+    private static func tokenize(_ s: String) -> [String] {
+        var tokens: [String] = []
+        var cur = ""
+        enum Bucket { case none, word, space }
+        var bucket: Bucket = .none
+
+        func flush() {
+            if !cur.isEmpty {
+                tokens.append(cur)
+                cur.removeAll(keepingCapacity: true)
+            }
+            bucket = .none
+        }
+
+        for ch in s {
+            if ch == " " {
+                if bucket != .space { flush(); bucket = .space }
+                cur.append(ch)
+            } else if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_") {
+                if bucket != .word { flush(); bucket = .word }
+                cur.append(ch)
+            } else {
+                flush()
+                tokens.append(String(ch))
+            }
+        }
+        flush()
+        return tokens
+    }
+
+    private static func isWhitespaceToken(_ s: String) -> Bool {
+        !s.isEmpty && s.allSatisfy { $0 == " " || $0 == "\t" }
+    }
+
+    private static func mergeSpans(tokens: [String], highlighted: Set<Int>) -> [InlineDiffSpan] {
+        var spans: [InlineDiffSpan] = []
+        for (idx, tok) in tokens.enumerated() {
+            let hl = highlighted.contains(idx)
+            if var last = spans.last, last.isHighlighted == hl {
+                last.text += tok
+                spans[spans.count - 1] = last
+            } else {
+                spans.append(InlineDiffSpan(text: tok, isHighlighted: hl))
+            }
+        }
+        return spans
     }
 
     /// 统计增删行数

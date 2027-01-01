@@ -308,10 +308,11 @@ public final class SVNClient: Sendable {
     /// 更新，返回更新后的版本号
     @discardableResult
     public func update(_ paths: [String], revision: Revision = .head, depth: Depth? = nil, setDepth: Bool = false,
-                       ignoreExternals: Bool = false, authURL: String?, handle: ProcessHandle? = nil,
-                       onLine: LineHandler? = nil) async throws -> Int? {
+                       parents: Bool = false, ignoreExternals: Bool = false, authURL: String?,
+                       handle: ProcessHandle? = nil, onLine: LineHandler? = nil) async throws -> Int? {
         var args = ["update", "-r", revision.arg, "--accept", "postpone"]
         if let depth { args += [setDepth ? "--set-depth" : "--depth", depth.rawValue] }
+        if parents { args.append("--parents") }
         if ignoreExternals { args.append("--ignore-externals") }
         args += paths.map(Self.pegSafe)
         let r = try await run(args, authURL: authURL, handle: handle, onLine: onLine)

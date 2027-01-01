@@ -1,3 +1,4 @@
+import AppKit
 import SVNKit
 import SwiftUI
 
@@ -11,6 +12,8 @@ enum DiffRequest: Hashable, Sendable {
     case files(left: String, leftTitle: String, right: String, rightTitle: String)
     /// 两个远程 URL/版本直接对比（跨分支/跨版本）
     case remotePair(oldURL: String, oldRev: Revision, newURL: String, newRev: Revision, action: String, kind: NodeKind)
+    /// 冲突雷达更新前预览：本地改动（或 BASE）vs 远程最新 HEAD
+    case incomingPreview(entry: StatusEntry, remoteURL: String, compareWithLocal: Bool)
 }
 
 enum DiffDisplayItem: Identifiable, Sendable {
@@ -34,6 +37,8 @@ struct DiffContent: Sendable {
     var addedCount: Int = 0
     var removedCount: Int = 0
     var numberWidth: CGFloat = 32
+    /// 单栏最长行的估算像素宽（用于不折行模式下的同步水平滚动）
+    var maxLinePixelWidth: CGFloat = 0
     var isBinary = false
     var note: String?
     var encoding: String = ""
@@ -46,6 +51,7 @@ private final class DiffCache: @unchecked Sendable {
     struct Key: Hashable {
         var request: DiffRequest
         var language: AppLanguage
+        var ignoreWhitespace: Bool
         var token: Int
         var mtime: TimeInterval?
         var size: UInt64?
@@ -56,13 +62,18 @@ private final class DiffCache: @unchecked Sendable {
     private var order: [Key] = []
     private let capacity = 48
 
-    func makeKey(request: DiffRequest, language: AppLanguage, token: Int) -> Key {
+    func makeKey(request: DiffRequest, language: AppLanguage, ignoreWhitespace: Bool, token: Int) -> Key {
         switch request {
         case .working(let e):
             let attrs = try? FileManager.default.attributesOfItem(atPath: e.path)
             let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate
             let size = (attrs?[.size] as? NSNumber)?.uint64Value
-            return Key(request: request, language: language, token: token, mtime: mtime, size: size)
+            return Key(request: request, language: language, ignoreWhitespace: ignoreWhitespace, token: token, mtime: mtime, size: size)
+        case .incomingPreview(let e, _, _):
+            let attrs = try? FileManager.default.attributesOfItem(atPath: e.path)
+            let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate
+            let size = (attrs?[.size] as? NSNumber)?.uint64Value
+            return Key(request: request, language: language, ignoreWhitespace: ignoreWhitespace, token: token, mtime: mtime, size: size)
         case .files(let l, _, let r, _):
             let la = try? FileManager.default.attributesOfItem(atPath: l)
             let ra = try? FileManager.default.attributesOfItem(atPath: r)
@@ -71,10 +82,9 @@ private final class DiffCache: @unchecked Sendable {
                 (ra?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
             )
             let size = ((la?[.size] as? NSNumber)?.uint64Value ?? 0) ^ (((ra?[.size] as? NSNumber)?.uint64Value ?? 0) << 1)
-            return Key(request: request, language: language, token: token, mtime: mtime, size: size)
+            return Key(request: request, language: language, ignoreWhitespace: ignoreWhitespace, token: token, mtime: mtime, size: size)
         case .revision, .remotePair:
-            // 历史提交与显式版本对比内容不可变，不受 refreshToken 影响
-            return Key(request: request, language: language, token: 0, mtime: nil, size: nil)
+            return Key(request: request, language: language, ignoreWhitespace: ignoreWhitespace, token: 0, mtime: nil, size: nil)
         }
     }
 
@@ -103,8 +113,8 @@ private final class DiffCache: @unchecked Sendable {
 }
 
 enum DiffLoader {
-    /// 全部文件 IO、解码与行级 diff 计算都在后台线程完成，不阻塞主线程交互
-    nonisolated static func load(_ req: DiffRequest, client c: SVNClient) async throws -> DiffContent {
+    /// 全部文件 IO、解码与行/词级 diff 计算都在后台线程完成，不阻塞主线程交互
+    nonisolated static func load(_ req: DiffRequest, client c: SVNClient, ignoreWhitespace: Bool = false) async throws -> DiffContent {
         switch req {
         case .working(let e):
             let name = URL(fileURLWithPath: e.path).lastPathComponent
@@ -131,7 +141,43 @@ enum DiffLoader {
             }
             return build(left, right,
                          leftTitle: L10n.t("\(name)（BASE r\(e.revision.map(String.init) ?? "-")）", "\(name) (BASE r\(e.revision.map(String.init) ?? "-"))"),
-                         rightTitle: L10n.t("\(name)（工作副本）", "\(name) (Working Copy)"))
+                         rightTitle: L10n.t("\(name)（工作副本）", "\(name) (Working Copy)"),
+                         ignoreWhitespace: ignoreWhitespace)
+
+        case .incomingPreview(let e, let remoteURL, let compareWithLocal):
+            let name = URL(fileURLWithPath: e.path).lastPathComponent
+            if e.isDirectory {
+                let rLabel = e.reposItem?.label ?? L10n.t("属性/子项更新", "Updated")
+                return DiffContent(
+                    leftTitle: name,
+                    rightTitle: "\(name) (HEAD)",
+                    note: L10n.t("文件夹远程更新（\(rLabel)）", "Remote folder update (\(rLabel))")
+                )
+            }
+            var left = Data(), right = Data()
+            let leftTitle: String
+            if compareWithLocal {
+                if FileManager.default.fileExists(atPath: e.path) && e.item != .deleted {
+                    left = (try? Data(contentsOf: URL(fileURLWithPath: e.path))) ?? Data()
+                }
+                leftTitle = L10n.t("\(name)（我的本地改动）", "\(name) (My Local Edit)")
+            } else if e.reposItem == .added {
+                leftTitle = L10n.t("（本地尚无此文件）", "(Not Yet in Working Copy)")
+            } else {
+                try Task.checkCancellation()
+                left = (try? await c.cat(e.path, revision: .base)) ?? Data()
+                leftTitle = L10n.t("\(name)（本地 BASE r\(e.revision.map(String.init) ?? "-")）", "\(name) (Local BASE r\(e.revision.map(String.init) ?? "-"))")
+            }
+
+            let rightTitle: String
+            if e.reposItem == .deleted {
+                rightTitle = L10n.t("（远程已删除）", "(Deleted on Remote)")
+            } else {
+                try Task.checkCancellation()
+                right = try await c.cat(remoteURL, revision: .head, pegRevision: nil, authURL: remoteURL)
+                rightTitle = L10n.t("\(name)（远程 HEAD）", "\(name) (Remote HEAD)")
+            }
+            return build(left, right, leftTitle: leftTitle, rightTitle: rightTitle, ignoreWhitespace: ignoreWhitespace)
 
         case .revision(let root, let p, let rev):
             let url = root.appendingURLPath(p.path)
@@ -159,12 +205,13 @@ enum DiffLoader {
                 right = try await c.cat(url, pegRevision: rev, authURL: root)
             }
             return build(left, right, leftTitle: leftTitle,
-                         rightTitle: p.action == "D" ? L10n.t("（已删除）", "(Deleted)") : "\(name) r\(rev)")
+                         rightTitle: p.action == "D" ? L10n.t("（已删除）", "(Deleted)") : "\(name) r\(rev)",
+                         ignoreWhitespace: ignoreWhitespace)
 
         case .files(let l, let lt, let r, let rt):
             let left = (try? Data(contentsOf: URL(fileURLWithPath: l))) ?? Data()
             let right = (try? Data(contentsOf: URL(fileURLWithPath: r))) ?? Data()
-            return build(left, right, leftTitle: lt, rightTitle: rt)
+            return build(left, right, leftTitle: lt, rightTitle: rt, ignoreWhitespace: ignoreWhitespace)
 
         case .remotePair(let oldURL, let oldRev, let newURL, let newRev, let action, let kind):
             let name = newURL.lastURLComponent
@@ -181,27 +228,32 @@ enum DiffLoader {
             }
             return build(left, right,
                          leftTitle: action == "A" ? L10n.t("（不存在）", "(Not Present)") : "\(oldURL.lastURLComponent)@\(oldRev.arg)",
-                         rightTitle: action == "D" ? L10n.t("（已删除）", "(Deleted)") : "\(newURL.lastURLComponent)@\(newRev.arg)")
+                         rightTitle: action == "D" ? L10n.t("（已删除）", "(Deleted)") : "\(newURL.lastURLComponent)@\(newRev.arg)",
+                         ignoreWhitespace: ignoreWhitespace)
         }
     }
 
-    nonisolated static func build(_ l: Data, _ r: Data, leftTitle: String, rightTitle: String) -> DiffContent {
+    nonisolated static func build(_ l: Data, _ r: Data, leftTitle: String, rightTitle: String, ignoreWhitespace: Bool = false) -> DiffContent {
         let a = TextDecoding.decode(l), b = TextDecoding.decode(r)
         if a.isBinary || b.isBinary {
             return DiffContent(leftTitle: leftTitle, rightTitle: rightTitle, isBinary: true,
                                note: L10n.t("二进制文件：\(Fmt.size(Int64(l.count))) → \(Fmt.size(Int64(r.count)))",
                                             "Binary file: \(Fmt.size(Int64(l.count))) → \(Fmt.size(Int64(r.count)))"))
         }
-        let rows = LineDiff.rows(old: a.text, new: b.text)
+        let rows = LineDiff.rows(old: a.text, new: b.text, ignoreWhitespace: ignoreWhitespace)
         let stats = LineDiff.stats(rows)
         var starts: [Int] = []
-        for (i, r) in rows.enumerated() where r.kind != .same {
-            if i == 0 || rows[i - 1].kind == .same { starts.append(i) }
+        var maxCols = 0
+        for (i, r) in rows.enumerated() {
+            if r.kind != .same && (i == 0 || rows[i - 1].kind == .same) { starts.append(i) }
+            if let lt = r.left { maxCols = max(maxCols, visualColumnCount(lt)) }
+            if let rt = r.right { maxCols = max(maxCols, visualColumnCount(rt)) }
         }
         let allItems = rows.map { DiffDisplayItem.row($0) }
         let changeOnly = buildChangeOnlyItems(from: rows)
         let maxN = max(rows.last?.leftNumber ?? 0, rows.last?.rightNumber ?? 0, rows.count)
         let numWidth = CGFloat(String(maxN).count) * 7.5 + 12
+        let maxPixelW = CGFloat(maxCols) * 7.35 + 24
 
         return DiffContent(
             leftTitle: leftTitle,
@@ -213,9 +265,20 @@ enum DiffLoader {
             addedCount: stats.added,
             removedCount: stats.removed,
             numberWidth: numWidth,
+            maxLinePixelWidth: maxPixelW,
             note: rows.isEmpty ? L10n.t("（空文件）", "(Empty file)") : nil,
             encoding: b.encoding == "UTF-8" ? a.encoding : b.encoding
         )
+    }
+
+    nonisolated private static func visualColumnCount(_ s: String) -> Int {
+        var cols = 0
+        for ch in s {
+            if ch == "\t" { cols += 4 }
+            else if ch.isASCII { cols += 1 }
+            else { cols += 2 }
+        }
+        return cols
     }
 
     nonisolated private static func buildChangeOnlyItems(from rows: [DiffRow]) -> [DiffDisplayItem] {
@@ -246,7 +309,7 @@ enum DiffLoader {
     }
 }
 
-/// 左右对比视图：两栏同步滚动、差异着色、折叠相同行、上一处/下一处
+/// 左右对比视图：词级高亮、忽略空白、自动换行/联动水平滚动、折叠相同行、上一处/下一处
 struct DiffView: View {
     let request: DiffRequest?
     @Environment(AppModel.self) private var model
@@ -254,6 +317,8 @@ struct DiffView: View {
     @State private var error: String?
     @State private var loading = false
     @AppStorage("diffOnlyChanges") private var onlyChanges = false
+    @AppStorage("diffIgnoreWhitespace") private var ignoreWhitespace = false
+    @AppStorage("diffWrapLines") private var wrapLines = false
     @State private var cursor = -1
 
     var body: some View {
@@ -267,6 +332,8 @@ struct DiffView: View {
                     DiffRowsView(
                         items: onlyChanges ? content.changeOnlyItems : content.allItems,
                         numberWidth: content.numberWidth,
+                        maxLinePixelWidth: content.maxLinePixelWidth,
+                        wrapLines: wrapLines,
                         cursor: cursor
                     )
                 }
@@ -285,10 +352,17 @@ struct DiffView: View {
                     .padding(8)
             }
         }
-        .task(id: TaskKey(request: request, token: model.refreshToken, language: model.language)) { await load() }
+        .task(id: TaskKey(request: request, token: model.refreshToken, language: model.language, ignoreWhitespace: ignoreWhitespace)) {
+            await load()
+        }
     }
 
-    private struct TaskKey: Hashable { var request: DiffRequest?; var token: Int; var language: AppLanguage }
+    private struct TaskKey: Hashable {
+        var request: DiffRequest?
+        var token: Int
+        var language: AppLanguage
+        var ignoreWhitespace: Bool
+    }
 
     private func header(_ c: DiffContent) -> some View {
         HStack(spacing: 8) {
@@ -299,14 +373,25 @@ struct DiffView: View {
                 Text("+\(c.addedCount)").foregroundStyle(.green).monospacedDigit()
                 Text("-\(c.removedCount)").foregroundStyle(.red).monospacedDigit()
                 if !c.encoding.isEmpty && c.encoding != "UTF-8" {
-                    Text(c.encoding).font(.caption).padding(.horizontal, 4).background(.quaternary, in: Capsule())
+                    Text(c.encoding).font(.caption2).padding(.horizontal, 4).background(.quaternary, in: Capsule())
                 }
-                Toggle(L("仅差异", "Changes Only"), isOn: $onlyChanges).toggleStyle(.checkbox)
+                Toggle(L("仅差异", "Changes"), isOn: $onlyChanges)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .help(L("仅显示差异行及前后 3 行上下文", "Show changed hunks only"))
+                Toggle(L("忽略空白", "Ignore WS"), isOn: $ignoreWhitespace)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .help(L("忽略缩进与连续空格差异", "Ignore indentation and whitespace differences"))
+                Toggle(L("换行", "Wrap"), isOn: $wrapLines)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .help(L("开启自动折行；关闭则单行对齐并联动横向滚动", "Toggle line wrapping vs. synchronized horizontal scroll"))
                 ControlGroup {
                     Button { jump(-1) } label: { Image(systemName: "chevron.up") }.help(L("上一处差异", "Previous Change"))
                     Button { jump(1) } label: { Image(systemName: "chevron.down") }.help(L("下一处差异", "Next Change"))
                 }
-                .frame(width: 64)
+                .frame(width: 58)
                 .disabled(c.changeStarts.isEmpty)
             }
         }
@@ -341,7 +426,8 @@ struct DiffView: View {
         let client = model.client
         let lang = model.language
         let token = model.refreshToken
-        let cacheKey = DiffCache.shared.makeKey(request: request, language: lang, token: token)
+        let ignoreWS = ignoreWhitespace
+        let cacheKey = DiffCache.shared.makeKey(request: request, language: lang, ignoreWhitespace: ignoreWS, token: token)
         if let cached = DiffCache.shared.get(cacheKey) {
             content = cached
             error = nil
@@ -351,9 +437,8 @@ struct DiffView: View {
         loading = true
         defer { loading = false }
         do {
-            // 真正脱离 @MainActor 在后台执行 svn cat、读盘与行级 diff 计算
             let c = try await Task.detached(priority: .userInitiated) {
-                try await DiffLoader.load(request, client: client)
+                try await DiffLoader.load(request, client: client, ignoreWhitespace: ignoreWS)
             }.value
             if Task.isCancelled { return }
             DiffCache.shared.set(c, for: cacheKey)
@@ -372,42 +457,123 @@ struct DiffView: View {
 struct DiffRowsView: View {
     let items: [DiffDisplayItem]
     let numberWidth: CGFloat
+    let maxLinePixelWidth: CGFloat
+    let wrapLines: Bool
     let cursor: Int
 
+    @State private var hOffset: CGFloat = 0
+
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView([.vertical]) {
-                LazyVStack(spacing: 0) {
-                    ForEach(items) { item in
-                        switch item {
-                        case .row(let r): rowView(r).id(r.id)
-                        case .fold(_, let n):
-                            Text(L("⋯ \(n) 行相同 ⋯", "⋯ \(n) unchanged lines ⋯"))
-                                .font(.caption).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity).padding(.vertical, 3)
-                                .background(Color.secondary.opacity(0.08))
+        GeometryReader { geo in
+            let halfPaneWidth = max(120, (geo.size.width - 1) / 2)
+            let visibleCodeWidth = max(80, halfPaneWidth - numberWidth - 10)
+            let maxScrollX = wrapLines ? 0 : max(0, maxLinePixelWidth - visibleCodeWidth)
+            let clampedX = min(max(0, hOffset), maxScrollX)
+
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView([.vertical]) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(items) { item in
+                                switch item {
+                                case .row(let r):
+                                    rowView(r, xOffset: clampedX, visibleCodeWidth: visibleCodeWidth)
+                                        .id(r.id)
+                                case .fold(_, let n):
+                                    Text(L("⋯ \(n) 行相同 ⋯", "⋯ \(n) unchanged lines ⋯"))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 3)
+                                        .background(Color.secondary.opacity(0.08))
+                                }
+                            }
+                        }
+                        .textSelection(.enabled)
+                    }
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .overlay {
+                        if !wrapLines && maxScrollX > 0 {
+                            HorizontalScrollWheelMonitor { dx in
+                                let next = min(max(0, hOffset - dx), maxScrollX)
+                                if next != hOffset { hOffset = next }
+                            }
+                            .allowsHitTesting(false)
                         }
                     }
+                    .onChange(of: cursor) { _, c in
+                        if c >= 0 { withAnimation { proxy.scrollTo(c, anchor: .center) } }
+                    }
                 }
-                .textSelection(.enabled)
+
+                if !wrapLines && maxScrollX > 0 {
+                    Divider()
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.left.and.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        Slider(
+                            value: Binding(
+                                get: { min(max(0, hOffset), maxScrollX) },
+                                set: { hOffset = $0 }
+                            ),
+                            in: 0...maxScrollX
+                        )
+                        .controlSize(.mini)
+                        if clampedX > 0 {
+                            Button(L("回左端", "Reset")) { hOffset = 0 }
+                                .buttonStyle(.plain)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                }
             }
-            .background(Color(nsColor: .textBackgroundColor))
-            .onChange(of: cursor) { _, c in
-                if c >= 0 { withAnimation { proxy.scrollTo(c, anchor: .center) } }
-            }
+            .onChange(of: maxLinePixelWidth) { _, _ in hOffset = 0 }
+            .onChange(of: wrapLines) { _, wrapped in if wrapped { hOffset = 0 } }
         }
     }
 
-    private func rowView(_ r: DiffRow) -> some View {
+    private func rowView(_ r: DiffRow, xOffset: CGFloat, visibleCodeWidth: CGFloat) -> some View {
         HStack(alignment: .top, spacing: 0) {
-            side(number: r.leftNumber, text: r.left, color: leftColor(r.kind), marker: r.cursorMarker(cursor))
+            side(
+                number: r.leftNumber,
+                text: r.left,
+                spans: r.leftSpans,
+                isLeft: true,
+                rowColor: leftColor(r.kind),
+                marker: r.cursorMarker(cursor),
+                xOffset: xOffset,
+                visibleCodeWidth: visibleCodeWidth
+            )
             Divider()
-            side(number: r.rightNumber, text: r.right, color: rightColor(r.kind), marker: false)
+            side(
+                number: r.rightNumber,
+                text: r.right,
+                spans: r.rightSpans,
+                isLeft: false,
+                rowColor: rightColor(r.kind),
+                marker: false,
+                xOffset: xOffset,
+                visibleCodeWidth: visibleCodeWidth
+            )
         }
     }
 
-    private func side(number: Int?, text: String?, color: Color, marker: Bool) -> some View {
-        HStack(alignment: .top, spacing: 0) {
+    private func side(
+        number: Int?,
+        text: String?,
+        spans: [InlineDiffSpan]?,
+        isLeft: Bool,
+        rowColor: Color,
+        marker: Bool,
+        xOffset: CGFloat,
+        visibleCodeWidth: CGFloat
+    ) -> some View {
+        let bg = text == nil ? Color.secondary.opacity(0.06) : rowColor
+        return HStack(alignment: .top, spacing: 0) {
+            // 行号栏永久固定在左侧，横向滚动代码时行号不会移出视野
             Text(number.map(String.init) ?? "")
                 .foregroundStyle(.tertiary)
                 .frame(width: numberWidth, alignment: .trailing)
@@ -415,19 +581,48 @@ struct DiffRowsView: View {
                 .overlay(alignment: .leading) {
                     if marker { Rectangle().fill(Color.accentColor).frame(width: 3) }
                 }
-            Text(text.map { $0.isEmpty ? " " : $0.replacingOccurrences(of: "\t", with: "    ") } ?? " ")
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if wrapLines {
+                codeText(text: text, spans: spans, isLeft: isLeft)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ZStack(alignment: .leading) {
+                    codeText(text: text, spans: spans, isLeft: isLeft)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .offset(x: -xOffset)
+                }
+                .frame(width: visibleCodeWidth, alignment: .leading)
+                .clipped()
+            }
         }
         .font(.system(size: 12, design: .monospaced))
-        .padding(.vertical, 0.5)
-        .background(text == nil ? Color.secondary.opacity(0.06) : color)
-        .frame(maxWidth: .infinity)
+        .padding(.vertical, 1)
+        .background(bg)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func codeText(text: String?, spans: [InlineDiffSpan]?, isLeft: Bool) -> Text {
+        if let spans, !spans.isEmpty {
+            var attr = AttributedString()
+            let hlColor: Color = isLeft ? Color.red.opacity(0.34) : Color.green.opacity(0.34)
+            for span in spans {
+                var part = AttributedString(span.text)
+                if span.isHighlighted {
+                    part.backgroundColor = hlColor
+                }
+                attr.append(part)
+            }
+            return Text(attr)
+        }
+        let plain = text.map { $0.isEmpty ? " " : $0.replacingOccurrences(of: "\t", with: "    ") } ?? " "
+        return Text(plain)
     }
 
     private func leftColor(_ k: DiffRow.Kind) -> Color {
         switch k {
         case .removed: return .red.opacity(0.18)
-        case .changed: return .orange.opacity(0.16)
+        case .changed: return .red.opacity(0.10)
         default: return .clear
         }
     }
@@ -435,9 +630,66 @@ struct DiffRowsView: View {
     private func rightColor(_ k: DiffRow.Kind) -> Color {
         switch k {
         case .added: return .green.opacity(0.18)
-        case .changed: return .orange.opacity(0.16)
+        case .changed: return .green.opacity(0.10)
         default: return .clear
         }
+    }
+}
+
+/// 仅当鼠标位于 Diff 视图区域内且触发水平滚轮/触控板双指左右滑时，驱动左右两栏同步横向滚动
+private struct HorizontalScrollWheelMonitor: NSViewRepresentable {
+    var onHorizontalDelta: (CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onHorizontalDelta: onHorizontalDelta) }
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        context.coordinator.attach(to: v)
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.onHorizontalDelta = onHorizontalDelta
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class Coordinator {
+        var onHorizontalDelta: (CGFloat) -> Void
+        private weak var view: NSView?
+        private var monitor: Any?
+
+        init(onHorizontalDelta: @escaping (CGFloat) -> Void) {
+            self.onHorizontalDelta = onHorizontalDelta
+        }
+
+        func attach(to view: NSView) {
+            self.view = view
+            detach()
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, let v = self.view, let win = v.window, event.window === win else { return event }
+                let loc = v.convert(event.locationInWindow, from: nil)
+                guard v.bounds.contains(loc) else { return event }
+                let dx = event.hasPreciseScrollingDeltas ? event.scrollingDeltaX : event.scrollingDeltaX * 14
+                let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 14
+                if abs(dx) > abs(dy) && abs(dx) > 0.1 {
+                    DispatchQueue.main.async { self.onHorizontalDelta(dx) }
+                    return nil
+                }
+                return event
+            }
+        }
+
+        func detach() {
+            if let m = monitor {
+                NSEvent.removeMonitor(m)
+                monitor = nil
+            }
+        }
+
+        deinit { detach() }
     }
 }
 

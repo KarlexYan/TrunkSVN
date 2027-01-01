@@ -216,7 +216,44 @@ struct Smoke {
         let gbBack = TextDecoding.decode(gbData)
         check(gbBack.encoding == "GB18030" && gbBack.text == "中文注释", "GB18030 编码保存还原一致")
 
-        print("13. 错误处理")
+        print("13. 词级 Diff、忽略空白、压缩目录树与冲突雷达分类")
+        let wordRows = LineDiff.rows(
+            old: "final BigDecimal fee = new BigDecimal(\"99.00\");\n    return fee;\n",
+            new: "final BigDecimal fee = new BigDecimal(\"129.00\");\n        return fee;\n",
+            ignoreWhitespace: true
+        )
+        check(wordRows.count == 2 && wordRows[0].kind == .changed && wordRows[1].kind == .same,
+              "忽略空白后仅逻辑行变化，纯缩进变动归为 same")
+        let lChanged = wordRows[0].leftSpans?.filter(\.isHighlighted).map(\.text) ?? []
+        let rChanged = wordRows[0].rightSpans?.filter(\.isHighlighted).map(\.text) ?? []
+        check(lChanged == ["99"] && rChanged == ["129"],
+              "词级高亮精准命中变动词元：\(lChanged) -> \(rChanged)")
+
+        let mockTreeEntries: [StatusEntry] = [
+            StatusEntry(path: "/wc/server/src/main/java/util/A.java", relativePath: "server/src/main/java/util/A.java", item: .modified, props: .none, isDirectory: false),
+            StatusEntry(path: "/wc/server/src/main/java/util/sub/B.java", relativePath: "server/src/main/java/util/sub/B.java", item: .conflicted, props: .none, isDirectory: false),
+            StatusEntry(path: "/wc/pda/App.vue", relativePath: "pda/App.vue", item: .added, props: .none, isDirectory: false),
+        ]
+        let treeRows = ChangeTreeBuilder.build(from: mockTreeEntries, collapsedDirs: [])
+        let folderPaths = treeRows.compactMap { item -> String? in
+            if case .folder(let f) = item { return "\(f.depth):\(f.displayPath)(\(f.fileCount))" }
+            return nil
+        }
+        check(folderPaths == ["0:pda(1)", "0:server/src/main/java/util(2)", "1:sub(1)"],
+              "单链空目录自动压缩成功：\(folderPaths)")
+
+        let mockRadarEntries: [StatusEntry] = [
+            StatusEntry(path: "/wc/src", relativePath: "src", item: .normal, props: .none, reposItem: .modified, isDirectory: true),
+            StatusEntry(path: "/wc/src/Order.java", relativePath: "src/Order.java", item: .modified, props: .none, reposItem: .modified, isDirectory: false),
+            StatusEntry(path: "/wc/src/NewHelper.java", relativePath: "src/NewHelper.java", item: .normal, props: .none, reposItem: .added, isDirectory: false),
+        ]
+        let radar = IncomingRadarClassifier.classify(mockRadarEntries)
+        check(radar.likelyConflicts.map(\.relativePath) == ["src/Order.java"]
+              && radar.safeUpdates.contains { $0.relativePath == "src/NewHelper.java" }
+              && radar.safeFileUpdatePaths == ["/wc/src/NewHelper.java"],
+              "冲突雷达准确分离高危冲突与安全更新，且排除冲突祖先目录")
+
+        print("14. 错误处理")
         do {
             _ = try await c.info(base + "/not-a-wc")
             check(false, "非工作副本应报错")

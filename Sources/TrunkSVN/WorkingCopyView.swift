@@ -148,7 +148,7 @@ struct WorkingCopyView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            WCHeader(wc: wc)
+            WCHeader(wc: wc, onOpenRadar: { sheet = .conflictRadar })
             Divider()
             switch tab {
             case .changes:
@@ -164,11 +164,21 @@ struct WorkingCopyView: View {
         .task(id: model.refreshToken) {
             await wc.reload(ops)
             consumeFinderIntent()
+            consumePendingRadar()
         }
+        .onAppear { consumePendingRadar() }
+        .onChange(of: model.pendingConflictRadarWCID) { _, _ in consumePendingRadar() }
         .onChange(of: FinderBridge.shared.pendingSheet) { _, _ in consumeFinderIntent() }
         .onChange(of: FinderBridge.shared.pendingSelect) { _, _ in consumeFinderIntent() }
         .sheet(item: $sheet) { s in
             WCSheetView(sheet: s, wc: wc)
+        }
+    }
+
+    private func consumePendingRadar() {
+        if model.pendingConflictRadarWCID == ref.id {
+            sheet = .conflictRadar
+            model.pendingConflictRadarWCID = nil
         }
     }
 
@@ -203,6 +213,11 @@ struct WorkingCopyView: View {
             .frame(width: 140)
         }
         ToolbarItemGroup(placement: .primaryAction) {
+            Button { sheet = .conflictRadar } label: {
+                Label(L("冲突雷达", "Conflict Radar"), systemImage: "antenna.radiowaves.left.and.right")
+            }
+            .help(L("更新前预览远程改动与预计冲突（冲突雷达）", "Pre-update preview & conflict radar"))
+
             Button { Task { await WCActions.update(wc, ops: ops) } } label: {
                 Label(L("更新", "Update"), systemImage: "arrow.down.circle")
             }
@@ -217,6 +232,7 @@ struct WorkingCopyView: View {
                 .help(L("刷新状态 (⌘R)", "Refresh Status (⌘R)"))
 
             Menu {
+                Button(L("更新前预览（冲突雷达）…", "Pre-Update Preview (Conflict Radar)…")) { sheet = .conflictRadar }
                 Button(L("更新到版本…", "Update to Revision…")) { sheet = .updateTo }
                 Button(L("显示日志（新窗口）", "Show Log (New Window)")) {
                     openWindow(value: LogTarget(target: wc.path, title: ref.name, wcPath: wc.path))
@@ -246,8 +262,11 @@ struct WorkingCopyView: View {
 
 struct WCHeader: View {
     let wc: WorkingCopyModel
+    var onOpenRadar: (() -> Void)?
+    @Environment(WorkspaceMonitor.self) private var monitor
 
     var body: some View {
+        let incoming = monitor.summaries[wc.ref.id]?.incoming ?? 0
         HStack(spacing: 14) {
             Image(systemName: "folder.badge.gearshape").font(.title2).foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 2) {
@@ -256,6 +275,18 @@ struct WCHeader: View {
                 Text(wc.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
+            if incoming > 0, let onOpenRadar {
+                Button(action: onOpenRadar) {
+                    Label(L("↓\(incoming) 待更新 · 冲突雷达", "↓\(incoming) Incoming · Radar"),
+                          systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(.blue.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.blue)
+                }
+                .buttonStyle(.plain)
+                .help(L("点击在更新前预览远程改动并检测冲突", "Preview incoming remote updates and potential conflicts before updating"))
+            }
             if let info = wc.info {
                 stat(L("版本", "Revision"), "r\(info.revision.map(String.init) ?? "-")")
                 stat(L("最后修改", "Last Changed"), "r\(info.lastChangedRevision.map(String.init) ?? "-") · \(info.lastChangedAuthor ?? "")")
@@ -323,7 +354,7 @@ struct StatusBadge: View {
 }
 
 enum WCSheet: String, Identifiable {
-    case updateTo, switchTo, merge, branchTag, cleanup, relocate, properties
+    case updateTo, switchTo, merge, branchTag, cleanup, relocate, properties, conflictRadar
     var id: String { rawValue }
 }
 

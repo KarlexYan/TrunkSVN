@@ -16,6 +16,7 @@ struct WCSheetView: View {
         case .cleanup: CleanupSheet(wc: wc)
         case .relocate: RelocateSheet(wc: wc)
         case .properties: PropertiesSheet(wc: wc)
+        case .conflictRadar: ConflictRadarSheet(wc: wc)
         }
     }
 }

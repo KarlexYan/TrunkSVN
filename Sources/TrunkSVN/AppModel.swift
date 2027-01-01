@@ -122,6 +122,8 @@ final class AppModel {
     var selection: SidebarItem?
     /// 工作副本内容变化时自增，通知各视图刷新
     var refreshToken = 0
+    /// 点击侧边栏蓝色 ↓N 徽章或右键触发冲突雷达时，待打开的工作副本 ID
+    var pendingConflictRadarWCID: UUID?
 
     private init() {
         language = L10n.language

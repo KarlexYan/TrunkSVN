@@ -85,6 +85,42 @@ public struct StatusEntry: Identifiable, Hashable, Sendable {
     /// 所属 SVN 变更列表名称（例如 TortoiseSVN 约定的 "ignore-on-commit"）
     public var changelist: String? = nil
 
+    public init(
+        path: String,
+        relativePath: String,
+        item: StatusKind,
+        props: StatusKind = .none,
+        revision: Int? = nil,
+        treeConflicted: Bool = false,
+        copied: Bool = false,
+        switched: Bool = false,
+        wcLocked: Bool = false,
+        lockToken: Bool = false,
+        lockOwner: String? = nil,
+        reposItem: StatusKind? = nil,
+        reposProps: StatusKind? = nil,
+        reposLockOwner: String? = nil,
+        isDirectory: Bool = false,
+        changelist: String? = nil
+    ) {
+        self.path = path
+        self.relativePath = relativePath
+        self.item = item
+        self.props = props
+        self.revision = revision
+        self.treeConflicted = treeConflicted
+        self.copied = copied
+        self.switched = switched
+        self.wcLocked = wcLocked
+        self.lockToken = lockToken
+        self.lockOwner = lockOwner
+        self.reposItem = reposItem
+        self.reposProps = reposProps
+        self.reposLockOwner = reposLockOwner
+        self.isDirectory = isDirectory
+        self.changelist = changelist
+    }
+
     public static let ignoreOnCommitChangelist = "ignore-on-commit"
     public var isIgnoredOnCommit: Bool { changelist == Self.ignoreOnCommitChangelist }
 

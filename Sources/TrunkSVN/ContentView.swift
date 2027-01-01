@@ -86,9 +86,12 @@ struct ContentView: View {
         List(selection: Bindable(model).selection) {
             Section(L("本地工作副本", "Working Copies")) {
                 ForEach(model.workingCopies) { ref in
-                    SidebarWCRow(ref: ref, summary: monitor.summaries[ref.id])
-                        .tag(SidebarItem.workingCopy(ref.id))
-                        .contextMenu { wcMenu(ref) }
+                    SidebarWCRow(ref: ref, summary: monitor.summaries[ref.id]) {
+                        model.selection = .workingCopy(ref.id)
+                        model.pendingConflictRadarWCID = ref.id
+                    }
+                    .tag(SidebarItem.workingCopy(ref.id))
+                    .contextMenu { wcMenu(ref) }
                 }
                 if model.workingCopies.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -511,6 +514,10 @@ struct ContentView: View {
 
     @ViewBuilder
     private func wcMenu(_ ref: WorkingCopyRef) -> some View {
+        Button(L("更新前预览（冲突雷达）…", "Pre-Update Preview (Conflict Radar)…")) {
+            model.selection = .workingCopy(ref.id)
+            model.pendingConflictRadarWCID = ref.id
+        }
         Button(L("更新 (Update)", "Update")) {
             Task {
                 await ops.perform(L("更新 \(ref.name)", "Update \(ref.name)")) { c, h, out in
@@ -647,6 +654,7 @@ private struct WelcomeActionCard: View {
 private struct SidebarWCRow: View {
     let ref: WorkingCopyRef
     let summary: RepoSummary?
+    var onOpenRadar: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -663,12 +671,17 @@ private struct SidebarWCRow: View {
                         .help(L("\(s.conflicts) 个冲突", "\(s.conflicts) conflict(s)"))
                 }
                 if s.incoming > 0 {
-                    Text("↓\(s.incoming)")
-                        .font(.caption2).monospacedDigit()
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(.blue.opacity(0.18), in: Capsule())
-                        .foregroundStyle(.blue)
-                        .help(L("远程有 \(s.incoming) 项更新", "\(s.incoming) incoming remote update(s)"))
+                    Button {
+                        onOpenRadar?()
+                    } label: {
+                        Text("↓\(s.incoming)")
+                            .font(.caption2).monospacedDigit()
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(.blue.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.blue)
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("远程有 \(s.incoming) 项更新，点击打开冲突雷达预览", "\(s.incoming) incoming remote update(s) — click to open Conflict Radar"))
                 }
                 if s.localChanges > 0 {
                     Text("\(s.localChanges)")

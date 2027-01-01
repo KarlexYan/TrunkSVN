@@ -11,6 +11,8 @@ struct ChangesView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var conflictEntry: StatusEntry?
     @State private var showIgnoreOnCommit = false
+    @AppStorage("changesTreeMode") private var treeMode = false
+    @State private var collapsedDirs: Set<String> = []
 
     private var regularEntries: [StatusEntry] {
         wc.visibleEntries.filter { !$0.isIgnoredOnCommit }
@@ -63,6 +65,31 @@ struct ChangesView: View {
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
 
+                // 平铺列表 / 压缩目录树 视图切换
+                HStack(spacing: 1) {
+                    Button { treeMode = false } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.caption)
+                            .frame(width: 22, height: 20)
+                            .background(!treeMode ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 4))
+                            .foregroundStyle(!treeMode ? Color.accentColor : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("平铺文件列表", "Flat File List"))
+
+                    Button { treeMode = true } label: {
+                        Image(systemName: "list.bullet.indent")
+                            .font(.caption)
+                            .frame(width: 22, height: 20)
+                            .background(treeMode ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 4))
+                            .foregroundStyle(treeMode ? Color.accentColor : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("树形目录视图（自动压缩单链空目录，支持按文件夹批量勾选）", "Compact Directory Tree View (with folder checkboxes)"))
+                }
+                .padding(2)
+                .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+
                 Menu {
                     Button(L("全选可见项", "Check All Visible")) {
                         for e in regularEntries where e.effective != .normal { wc.checked.insert(e.path) }
@@ -71,6 +98,17 @@ struct ChangesView: View {
                         wc.checked = Set(wc.entries.filter { $0.effective.isCommittable && !$0.isIgnoredOnCommit }.map(\.path))
                     }
                     Button(L("全部取消勾选", "Uncheck All")) { wc.checked.removeAll() }
+                    if treeMode {
+                        Divider()
+                        Button(L("展开所有目录", "Expand All Folders")) { collapsedDirs.removeAll() }
+                        Button(L("折叠所有目录", "Collapse All Folders")) {
+                            let items = ChangeTreeBuilder.build(from: regularEntries + ignoredOnCommitEntries, collapsedDirs: [])
+                            collapsedDirs = Set(items.compactMap {
+                                if case .folder(let f) = $0 { return f.id }
+                                return nil
+                            })
+                        }
+                    }
                     let checkedVersioned = wc.visibleEntries.filter {
                         wc.checked.contains($0.path) && $0.item != .unversioned && $0.item != .ignored
                     }
@@ -144,15 +182,27 @@ struct ChangesView: View {
                     .padding(.vertical, 6)
                 }
 
-                ForEach(regular) { entry in
-                    entryRow(entry)
+                if treeMode {
+                    ForEach(ChangeTreeBuilder.build(from: regular, collapsedDirs: collapsedDirs)) { item in
+                        treeItemRow(item)
+                    }
+                } else {
+                    ForEach(regular) { entry in
+                        entryRow(entry)
+                    }
                 }
 
                 if !ignored.isEmpty {
                     Section {
                         if showIgnoreOnCommit {
-                            ForEach(ignored) { entry in
-                                entryRow(entry)
+                            if treeMode {
+                                ForEach(ChangeTreeBuilder.build(from: ignored, collapsedDirs: collapsedDirs)) { item in
+                                    treeItemRow(item)
+                                }
+                            } else {
+                                ForEach(ignored) { entry in
+                                    entryRow(entry)
+                                }
                             }
                         }
                     } header: {
@@ -194,33 +244,87 @@ struct ChangesView: View {
     }
 
     @ViewBuilder
-    private func entryRow(_ entry: StatusEntry) -> some View {
-        StatusRow(entry: entry, isChecked: Binding(
-            get: { wc.checked.contains(entry.path) },
-            set: { on in
-                if on { wc.checked.insert(entry.path) } else { wc.checked.remove(entry.path) }
-            }
-        ))
+    private func entryRow(_ entry: StatusEntry, displayName: String? = nil, indentLevel: Int = 0) -> some View {
+        StatusRow(
+            entry: entry,
+            displayName: displayName,
+            indentLevel: indentLevel,
+            isChecked: Binding(
+                get: { wc.checked.contains(entry.path) },
+                set: { on in
+                    if on { wc.checked.insert(entry.path) } else { wc.checked.remove(entry.path) }
+                }
+            )
+        )
         .tag(entry.path)
     }
 
-    /// 解析右键菜单的操作目标：
-    /// 1) ⌘/⇧ 高亮多选了多行 → 操作高亮多选
-    /// 2) 右键单击了已勾选列表中的某一行（且勾选数 > 1）→ 批量操作所有已勾选的可见项（对齐 TortoiseSVN / IDEA 直觉）
-    /// 3) 右键空白处且有勾选项 → 批量操作已勾选的可见项
-    /// 4) 否则只操作右键点击的那一行
+    @ViewBuilder
+    private func treeItemRow(_ item: ChangeTreeItem) -> some View {
+        switch item {
+        case .folder(let folder):
+            let checkTargets = folder.committablePaths.isEmpty ? folder.filePaths : folder.committablePaths
+            let checkedCount = checkTargets.filter { wc.checked.contains($0) }.count
+            let checkState: FolderCheckState = checkedCount == 0
+                ? .unchecked
+                : (checkedCount == checkTargets.count ? .checked : .mixed)
+            FolderTreeRow(
+                folder: folder,
+                checkState: checkState,
+                onToggleExpand: {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        if collapsedDirs.contains(folder.id) {
+                            collapsedDirs.remove(folder.id)
+                        } else {
+                            collapsedDirs.insert(folder.id)
+                        }
+                    }
+                },
+                onToggleCheck: {
+                    if checkState == .checked {
+                        for p in checkTargets { wc.checked.remove(p) }
+                    } else {
+                        for p in checkTargets { wc.checked.insert(p) }
+                    }
+                }
+            )
+            .tag("dir:\(folder.id)")
+        case .file(let entry, let fileName, let depth):
+            entryRow(entry, displayName: fileName, indentLevel: depth)
+        }
+    }
+
+    /// 解析右键菜单的操作目标（同时兼容平铺行、目录树文件夹行、以及多选勾选批量操作）
     private func resolvedContextTargets(for paths: Set<String>) -> [StatusEntry] {
-        if paths.count > 1 {
-            return wc.entries.filter { paths.contains($0.path) }
+        // 先把目录节点 tag ("dir:...") 展开为其下所有可见子文件
+        var expandedFilePaths: Set<String> = []
+        var hasFolderTag = false
+        for p in paths {
+            if p.hasPrefix("dir:") {
+                hasFolderTag = true
+                let dirRel = String(p.dropFirst(4))
+                let prefix = dirRel.hasSuffix("/") ? dirRel : dirRel + "/"
+                for e in wc.visibleEntries where e.relativePath.hasPrefix(prefix) {
+                    expandedFilePaths.insert(e.path)
+                }
+            } else {
+                expandedFilePaths.insert(p)
+            }
+        }
+        if hasFolderTag {
+            return wc.visibleEntries.filter { expandedFilePaths.contains($0.path) }
+        }
+        if expandedFilePaths.count > 1 {
+            return wc.entries.filter { expandedFilePaths.contains($0.path) }
         }
         let checkedVisible = wc.visibleEntries.filter { wc.checked.contains($0.path) }
-        if let single = paths.first, wc.checked.contains(single), checkedVisible.count > 1 {
+        if let single = expandedFilePaths.first, wc.checked.contains(single), checkedVisible.count > 1 {
             return checkedVisible
         }
-        if paths.isEmpty, !checkedVisible.isEmpty {
+        if expandedFilePaths.isEmpty, !checkedVisible.isEmpty {
             return checkedVisible
         }
-        return wc.entries.filter { paths.contains($0.path) }
+        return wc.entries.filter { expandedFilePaths.contains($0.path) }
     }
 
     private func previewList(_ items: [StatusEntry], maxCount: Int = 8) -> String {
@@ -464,7 +568,7 @@ private struct WorkingCopyDiffPane: View {
     let wc: WorkingCopyModel
 
     private var activeEntry: StatusEntry? {
-        guard wc.selection.count == 1, let path = wc.selection.first else { return nil }
+        guard wc.selection.count == 1, let path = wc.selection.first, !path.hasPrefix("dir:") else { return nil }
         return wc.entries.first { $0.path == path }
     }
 
@@ -520,12 +624,81 @@ private struct WorkingCopyCommitBox: View {
     }
 }
 
+private enum FolderCheckState { case unchecked, mixed, checked }
+
+private struct FolderTreeRow: View {
+    let folder: ChangeTreeItem.Folder
+    let checkState: FolderCheckState
+    let onToggleExpand: () -> Void
+    let onToggleCheck: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if folder.depth > 0 {
+                Spacer().frame(width: CGFloat(folder.depth) * 14)
+            }
+
+            Button(action: onToggleExpand) {
+                Image(systemName: folder.isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 14, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onToggleCheck) {
+                Image(systemName: checkState == .checked ? "checkmark.square.fill" : (checkState == .mixed ? "minus.square.fill" : "square"))
+                    .font(.system(size: 13))
+                    .foregroundStyle(checkState == .unchecked ? Color.secondary : Color.accentColor)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(checkState == .checked ? L("取消勾选此目录下所有文件", "Uncheck all files in folder") : L("勾选此目录下所有文件", "Check all files in folder"))
+
+            Image(systemName: folder.isCollapsed ? "folder.fill" : "folder.fill")
+                .foregroundStyle(Color.accentColor.opacity(0.85))
+                .font(.caption)
+
+            Text(folder.displayPath)
+                .font(.callout.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { onToggleExpand() }
+
+            if folder.hasConflict {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .help(L("该目录下存在冲突文件", "Folder contains conflicted file(s)"))
+            }
+
+            Text("\(folder.fileCount)")
+                .font(.caption2).monospacedDigit()
+                .padding(.horizontal, 6).padding(.vertical, 1)
+                .background(Color.secondary.opacity(0.16), in: Capsule())
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 1)
+        .help(folder.id)
+    }
+}
+
 private struct StatusRow: View {
     let entry: StatusEntry
+    var displayName: String? = nil
+    var indentLevel: Int = 0
     @Binding var isChecked: Bool
 
     var body: some View {
         HStack(spacing: 6) {
+            if indentLevel > 0 {
+                Spacer().frame(width: CGFloat(indentLevel) * 14 + 14)
+            }
+
             if entry.effective != .normal {
                 Toggle("", isOn: $isChecked).labelsHidden().toggleStyle(.checkbox)
             } else {
@@ -539,10 +712,11 @@ private struct StatusRow: View {
                 .foregroundStyle(.secondary)
                 .font(.caption)
 
-            Text(entry.relativePath)
+            Text(displayName ?? entry.relativePath)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .help(entry.relativePath)
 
             if entry.lockToken {
                 Image(systemName: "lock.fill")
