@@ -17,6 +17,7 @@ struct HelpView: View {
         case advancedTools
         case maintenanceAndAuth
         case shortcutsAndFinder
+        case faqTroubleshooting
 
         var id: String { rawValue }
 
@@ -27,9 +28,10 @@ struct HelpView: View {
             case .commitAndIgnore: return L("提交、还原、删除与忽略", "Commit, Revert & Ignore")
             case .conflicts: return L("代码冲突解决指南", "Resolving Conflicts")
             case .branchAndMerge: return L("分支、标签、切换与合并", "Branch, Tag, Switch & Merge")
-            case .advancedTools: return L("增量包、仓库浏览器与对比", "Patch Export & Repo Browser")
-            case .maintenanceAndAuth: return L("运维、锁、TLS 与钥匙串", "Cleanup, Locks, TLS & Signing")
-            case .shortcutsAndFinder: return L("快捷键与 Finder 扩展", "Shortcuts & Finder Extension")
+            case .advancedTools: return L("追溯、增量包与仓库浏览器", "Blame, Patch Export & Repo Browser")
+            case .maintenanceAndAuth: return L("运维、锁、TLS 与安全隐私", "Cleanup, Locks, TLS & Security")
+            case .shortcutsAndFinder: return L("双模式、快捷键与 Finder", "Modes, Shortcuts & Finder")
+            case .faqTroubleshooting: return L("常见问题与排错 (FAQ)", "FAQ & Troubleshooting")
             }
         }
 
@@ -43,6 +45,7 @@ struct HelpView: View {
             case .advancedTools: return "shippingbox.fill"
             case .maintenanceAndAuth: return "wrench.and.screwdriver.fill"
             case .shortcutsAndFinder: return "keyboard.fill"
+            case .faqTroubleshooting: return "questionmark.bubble.fill"
             }
         }
 
@@ -56,6 +59,7 @@ struct HelpView: View {
             case .advancedTools: return .indigo
             case .maintenanceAndAuth: return .pink
             case .shortcutsAndFinder: return .cyan
+            case .faqTroubleshooting: return .mint
             }
         }
 
@@ -63,21 +67,23 @@ struct HelpView: View {
         @MainActor var searchKeywords: String {
             switch self {
             case .gettingStarted:
-                return "入门 新手 概念 仓库 工作副本 working copy checkout 检出 export 导出 trunk branches tags 版本号 revision update 更新 commit 提交"
+                return "入门 新手 概念 git 对照 仓库 工作副本 working copy checkout 检出 export 导出 trunk branches tags 版本号 revision update 更新 commit 提交"
             case .statusBadges:
-                return "状态 图标 角标 颜色 红点 蓝标 黄三角 322 incoming 冲突雷达 雷达 radar modified added deleted conflicted unversioned missing ignored locked"
+                return "状态 图标 角标 颜色 红点 蓝标 黄三角 incoming 冲突雷达 雷达 radar modified added deleted conflicted unversioned missing ignored locked"
             case .commitAndIgnore:
                 return "提交 commit 防呆 安检 guard 前缀 feat fix 大文件 密钥 调试 console.log println 还原 revert 删除 delete 保留本地 忽略 ignore svn:ignore ignore-on-commit changelist 变更列表 分组 多任务 仅勾本组 auth.key application.properties 批量 勾选 树形 目录树 tree diff 词级 空白 横向滚动 换行"
             case .conflicts:
                 return "冲突 conflict 雷达 radar 更新前预览 仅拉取安全项 合并 merge 编辑器 逐块 mine theirs base 标记 乱码 gbk gb18030 utf-8 树冲突 tree conflict 外部编辑器 vscode idea"
             case .branchAndMerge:
-                return "分支 branch 标签 tag 切换 switch 合并 merge dry-run 预演 可合并版本 eligible"
+                return "分支 branch 标签 tag 切换 switch 合并 merge dry-run 预演 可合并版本 eligible 子目录 权限 单文件夹"
             case .advancedTools:
                 return "日志 log 追溯 blame annotate 作者 热力图 heatmap 回溯 上一版本 增量包 变更包 补丁 patch zip changelog 仓库浏览器 repo browser 收藏 别名 alias 中文 url 对比 compare diff summarize"
             case .maintenanceAndAuth:
-                return "清理 cleanup 锁 lock steal break 重定位 relocate 换ip tls 1.0 1.1 ssl 证书 certificate 钥匙串 keychain 弹窗 本机签名 codesign"
+                return "清理 cleanup 锁 lock steal break 重定位 relocate 换ip tls 1.0 1.1 ssl 证书 certificate 钥匙串 keychain 弹窗 本机签名 codesign 隐私 安全 遥测 telemetry"
             case .shortcutsAndFinder:
                 return "快捷键 shortcut 精简模式 lite mode 完整模式 idea 伴侣 更新 新版本 github 检查更新 update finder 访达 扩展 extension 右键菜单 状态栏 menubar 外观 主题 语言"
+            case .faqTroubleshooting:
+                return "faq 常见问题 报错 排错 已损坏 damaged xattr quarantine gatekeeper command not found brew install subversion e120171 e230001 e155004 locked 锁 钥匙串 反复弹窗 finder 不显示 角标 找不到 功能 隐藏 精简模式"
             }
         }
     }
@@ -142,6 +148,13 @@ struct HelpView: View {
                     .help(L("在主窗口重新打开 6 步新手操作指引", "Reopen the 6-step interactive onboarding guide"))
 
                     Button {
+                        Task { await UpdateManager.shared.checkNow(interactive: true) }
+                    } label: {
+                        Label(L("检查更新", "Check Updates"), systemImage: "arrow.down.circle")
+                    }
+                    .help(L("检查 GitHub 最新版本", "Check GitHub for the latest release"))
+
+                    Button {
                         if let u = URL(string: "https://github.com/KarlexYan/TrunkSVN") {
                             NSWorkspace.shared.open(u)
                         }
@@ -191,6 +204,7 @@ struct HelpView: View {
         case .advancedTools: advancedToolsSection
         case .maintenanceAndAuth: maintenanceAndAuthSection
         case .shortcutsAndFinder: shortcutsAndFinderSection
+        case .faqTroubleshooting: faqTroubleshootingSection
         }
     }
 
@@ -218,6 +232,16 @@ struct HelpView: View {
                 bullet(L("2. 先点「更新 (⌘U)」：把远程新改动拉下来，保持本机代码最新，能避免 80% 的冲突。", "2. Click Update (⌘U) before editing to stay in sync and avoid most conflicts."))
                 bullet(L("3. 正常写代码：在任何 IDE 里修改、新增或删除文件，TrunkSVN 会自动列出所有变动。", "3. Edit files in any IDE; TrunkSVN automatically lists every modification, addition, and deletion."))
                 bullet(L("4. 勾选文件 → 写提交说明 → 点「提交 (⌘↩)」：上传前可单击每行在右侧预览左右 Diff，确认无误再提。", "4. Check files → review side-by-side diffs → write a commit message → Commit (⌘↩)."))
+            }
+
+            HelpCard(title: L("熟悉 Git？5 秒钟对应上 SVN 概念", "Coming from Git? 5-Second Mapping")) {
+                mappingRow("git clone", L("检出 (Checkout, ⌘N)", "Checkout (⌘N)"))
+                mappingRow("git pull", L("更新 (Update, ⌘U) — 可先开「冲突雷达」预览", "Update (⌘U) — preview first with Conflict Radar"))
+                mappingRow("git add + commit + push", L("勾选文件 → 提交 (Commit, ⌘↩)（一步直接上库）", "Check files → Commit (⌘↩) (pushes directly to server)"))
+                mappingRow("git restore / checkout --", L("还原 (Revert) — 丢弃本地修改恢复 BASE", "Revert — discard local edits and restore BASE"))
+                mappingRow("git blame", L("逐行代码追溯 (Annotate / Blame + 热力图)", "Annotate / Blame (+ recency heatmap & rN-1)"))
+                mappingRow("git update-index --assume-unchanged", L("提交时忽略 (ignore-on-commit)", "Ignore on Commit (ignore-on-commit)"))
+                mappingRow("git checkout -b / switch", L("创建分支 (Branch) + 切换 (Switch)", "Branch / Tag + Switch"))
             }
 
             GuideCallout(
@@ -359,6 +383,14 @@ struct HelpView: View {
                         L("把另一条分支（如 trunk 或某功能分支）的提交合并进当前工作副本：\n1) 选好源分支 URL；\n2) 点「查询可合并版本」自动列出尚未合过的提交，勾上想合的几条（或留空合全部）；\n3) 建议先点「Dry-Run 预演」预览受影响文件和潜在冲突，确认无误再执行「合并」并提交。",
                           "Bring commits from another branch into your current working copy:\n1) Pick the source branch URL;\n2) Click \"Query Eligible\" to check specific revisions (or leave blank for all);\n3) Run Dry-Run first to preview conflicts before applying and committing."))
             }
+
+            GuideCallout(
+                icon: "folder.badge.questionmark",
+                color: .purple,
+                title: L("我只有单个项目子目录的权限，平时用得上 Branch / Tag 吗？", "Only have access to one project folder — do I need Branch / Tag?"),
+                text: L("SVN 的分支/标签本质是服务器上的目录拷贝（如 trunk/ → branches/xxx/）。如果你们团队只给你开放了某一个业务子目录的权限、大家都在同一条主线上协作开发，那日常完全不需要用 Branch / Switch / Merge；按 ⇧⌘L 切换到「精简模式」就能把这些用不上的高级入口全部隐藏起来。",
+                        "In SVN, branches and tags are server-side directory copies (trunk/ → branches/xxx/). If your team only grants access to a single project folder on one shared line, you don't need Branch / Switch / Merge at all — press ⇧⌘L for Lite Mode to hide them cleanly.")
+            )
         }
     }
 
@@ -416,13 +448,41 @@ struct HelpView: View {
                         L("在公用电脑或不希望写入系统钥匙串时，可在「设置 → 账号与凭据」切换为「仅本次运行记住（退出即清除）」，凭据仅驻留内存，零落盘。",
                           "Switch credential storage to \"Session Only\" in Settings → Credentials to keep passwords in RAM only and wipe them on quit."))
             }
+
+            GuideCallout(
+                icon: "lock.shield.fill",
+                color: .green,
+                title: L("本地优先 & 零遥测隐私承诺", "Local-First & Zero Telemetry"),
+                text: L("TrunkSVN 是完全开源的纯本地客户端：所有 SVN 操作直接调用你本机的 svn 命令行与企业服务器直连，绝不经过第三方中转，不收集任何使用统计、代码或仓库路径。仅当开启「自动检查更新」时会向 GitHub Releases API 查询最新版本号（可随时在设置中关闭）。",
+                        "TrunkSVN is 100% open-source and local-first: every SVN operation runs directly through your local svn CLI to your own server with zero analytics, telemetry, or third-party relays. Only the optional GitHub Release update check contacts api.github.com (can be disabled anytime in Settings).")
+            )
         }
     }
 
-    // MARK: - 8. 快捷键与 Finder 扩展
+    // MARK: - 8. 双模式、快捷键与 Finder 扩展
 
     private var shortcutsAndFinderSection: some View {
         VStack(alignment: .leading, spacing: 14) {
+            HelpCard(title: L("完整模式 vs 精简模式（IDEA 伴侣，⇧⌘L 实时切换）", "Full Mode vs. Lite Mode (IDE Companion, ⇧⌘L)")) {
+                HStack(spacing: 10) {
+                    Text(L("当前模式：\(model.interfaceMode.displayName)", "Current Mode: \(model.interfaceMode.displayName)"))
+                        .font(.callout.weight(.semibold))
+                    Spacer()
+                    Button(model.isLiteMode ? L("切换为完整模式", "Switch to Full Mode") : L("切换为精简模式", "Switch to Lite Mode")) {
+                        model.interfaceMode = model.isLiteMode ? .full : .lite
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(.bottom, 4)
+                termRow(L("精简模式保留（核心 + 高频效率工具）", "Kept in Lite Mode (Core + Essentials)"),
+                        L("更新 / 提交 / 还原 / 添加 / 删除 / 日志 / Cleanup / Relocate / 属性 / 导出、Finder 角标与精简右键菜单、远程仓库浏览器（含中文解码与自定义别名）、平铺/压缩目录树、词级高亮 Diff、ignore-on-commit、外部编辑器解冲突，以及自动检查更新、外观与三语切换。",
+                          "Update / Commit / Revert / Add / Delete / Log / Cleanup / Relocate / Properties / Export, Finder badges & streamlined menu, Repo Browser (UTF-8 & aliases), Compact Tree, Word-Level Diff, ignore-on-commit, external conflict editor, auto-updates, themes & languages."))
+                termRow(L("精简模式自动隐藏（进阶工作台）", "Hidden in Lite Mode (Advanced Workbench)"),
+                        L("冲突雷达、提交前防呆安检、多任务自定义变更列表、逐行 Blame 追溯、增量变更包导出、跨分支对比、Branch / Tag / Switch / Merge、锁管理、提交快捷前缀、内置 3-Way 冲突代码编辑器，以及顶部菜单栏常驻监控与后台定时轮询。",
+                          "Conflict Radar, Pre-Commit Guard, custom changelist groups, Blame / Annotate, Patch Package export, Cross-Branch Compare, Branch / Tag / Switch / Merge, Locks, quick commit prefixes, built-in 3-way conflict editor, and menu bar background polling."))
+            }
+
             HelpCard(title: L("常用快捷键速查表", "Keyboard Shortcuts")) {
                 shortcutRow("⌘ 0", L("显示 / 回到主窗口", "Show Main Window"))
                 shortcutRow("⌘ N", L("检出远程仓库 (Checkout)", "Checkout Repository"))
@@ -439,14 +499,72 @@ struct HelpView: View {
             HelpCard(title: L("Finder 扩展与顶部状态栏图标", "Finder Extension & Menu Bar Monitor")) {
                 bullet(L("启用 Finder 扩展：在「设置 → 通用 → Finder 扩展」点「一键启用扩展」，或前往 macOS 系统设置 → 通用 → 登录项与扩展 → 文件提供程序/访达扩展 勾选 TrunkSVN。", "Enable Finder Extension in Settings → General (or macOS System Settings → Extensions → Finder)."))
                 bullet(L("避免冲突：若之前装过 SnailSVN / Cornerstone 等其他 SVN 访达扩展，建议只保留勾选 TrunkSVN，以免角标互相覆盖。", "Avoid conflicts: disable other SVN Finder extensions (such as SnailSVN) so overlay badges do not clash."))
-                bullet(L("精简模式（IDEA 伴侣模式，⇧⌘L）：如果你的主力代码操作在 IntelliJ IDEA 中完成，可在「设置 → 通用」或菜单栏「TrunkSVN」一键切换为「精简模式」——仅保留更新/提交/还原/日志/清理、Finder 扩展、仓库浏览器、压缩目录树、词级 Diff、ignore-on-commit 与外部编辑器解冲突，自动隐藏冲突雷达、防呆安检、自定义分组、Blame、增量包、分支合并、锁管理与状态栏常驻监控；随时可无损切回完整模式。", "Lite Mode (IDE Companion, ⇧⌘L): Toggle in Settings → General or the TrunkSVN menu to streamline the UI down to core SVN actions, Finder extension, Repo Browser, Compact Tree, Word Diff, ignore-on-commit, and external conflict resolution while hiding advanced workbench features and menu bar monitoring."))
                 bullet(L("状态栏监控图标开关：完整模式下如果不想在屏幕顶部菜单栏常驻 TrunkSVN 图标，可在「设置 → 通用」直接关闭「在顶部状态栏显示监控图标」，实时生效。", "Menu Bar toggle: show or hide the top menu bar icon anytime in Settings → General."))
                 bullet(L("软件内自动检查更新：TrunkSVN 会自动检查 GitHub 最新 Release（有新版时在顶部提示并提供一键下载与更新日志），也可随时从菜单栏「TrunkSVN → 检查更新…」或「设置 → 通用 → 软件更新」手动检测。", "In-app GitHub updates: TrunkSVN checks GitHub Releases automatically and also supports manual checks from TrunkSVN → Check for Updates… or Settings → General."))
             }
         }
     }
 
+    // MARK: - 9. 常见问题与排错 (FAQ)
+
+    private var faqTroubleshootingSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HelpCard(title: L("安装、环境与连接排错", "Setup, CLI & Connection Troubleshooting")) {
+                termRow(L("Q: 首次打开提示「TrunkSVN 已损坏，无法打开」或无法验证开发者？",
+                          "Q: macOS says \"TrunkSVN is damaged\" or cannot verify the developer?"),
+                        L("开源免费版未使用付费 Apple Developer 证书公证，macOS 会给从浏览器下载的压缩包打上隔离标记。在终端运行一次 xattr -cr /Applications/TrunkSVN.app 即可正常启动。",
+                          "Open-source builds are not notarized with a paid Apple Developer account. Run `xattr -cr /Applications/TrunkSVN.app` once in Terminal to clear the download quarantine flag."))
+                termRow(L("Q: 提示「未检测到 svn」或命令执行失败？",
+                          "Q: \"svn not found\" or CLI errors?"),
+                        L("macOS 不再预装 Subversion，请在终端执行 brew install subversion。如果安装在了自定义路径，可在「设置 → 通用 → SVN 可执行文件路径」手动指定。",
+                          "macOS no longer ships Subversion. Install it via `brew install subversion`, or point TrunkSVN to a custom binary in Settings → General."))
+                termRow(L("Q: 连接公司 HTTPS 仓库报 SSL 握手失败（E120171）或证书不受信任（E230001）？",
+                          "Q: SSL handshake failed (E120171) or untrusted certificate (E230001)?"),
+                        L("在「设置 → 通用」中保持开启「兼容旧版 HTTPS/TLS 1.0–1.1」（适配老版 VisualSVN），内网自签名证书请勾选「信任自签名/不受信任的服务器证书」。",
+                          "In Settings → General, keep \"Allow legacy TLS 1.0/1.1 servers\" enabled for older VisualSVN servers, and enable \"Trust self-signed server certificates\" for internal CAs."))
+            }
+
+            HelpCard(title: L("日常使用与界面高频问题", "Everyday Workflow & UI FAQ")) {
+                termRow(L("Q: 报错「Working copy locked (E155004) / 请运行 cleanup」怎么办？",
+                          "Q: Error \"Working copy locked (E155004)\"?"),
+                        L("通常是上次更新/提交被强行中断留下了残留锁。点击工作副本右上角「更多 (⋯) → 清理 (Cleanup)…」执行一次清理即可立即恢复。",
+                          "An interrupted operation left a stale lock. Open Toolbar More (⋯) → Cleanup… to unlock and repair the working copy."))
+                termRow(L("Q: 每次更新完 TrunkSVN，macOS 钥匙串总反复弹出密码框？",
+                          "Q: macOS Keychain keeps asking for my password after app updates?"),
+                        L("前往「设置 → 账号与凭据」点击一次「一键配置本机签名…」，生成本机专属 10 年签名证书；以后升级新版时首页顶部会提示「沿用签名并重启」，点一下即可永久免弹窗。",
+                          "Open Settings → Credentials → \"Set Up Local Signing…\" once to create a local 10-year certificate. On future updates, click \"Re-sign & Relaunch\" on the top banner to keep Keychain access seamless."))
+                termRow(L("Q: Finder 里看不到文件角标或右键菜单？",
+                          "Q: Finder overlay badges or context menus aren't showing?"),
+                        L("1) 确保 TrunkSVN 正在运行（或在设置中点「一键启用扩展」）；\n2) 在系统设置 → 通用 → 登录项与扩展 → 访达扩展 中取消勾选其他竞品 SVN 扩展（如 SnailSVN），避免 macOS 扩展互相覆盖；\n3) 确认该目录已添加到 TrunkSVN 左侧工作副本列表。",
+                          "1) Ensure TrunkSVN is running and enabled in Settings → General → Finder Extension;\n2) Disable competing SVN Finder extensions (e.g. SnailSVN) in System Settings so badges don't clash;\n3) Make sure the folder is added to TrunkSVN's sidebar."))
+                termRow(L("Q: 为什么找不到冲突雷达、Blame、分支合并或顶部状态栏图标？",
+                          "Q: Why are Conflict Radar, Blame, Branch/Merge, or the Menu Bar icon missing?"),
+                        L("你当前很可能开启了「精简模式（IDEA 伴侣）」。按快捷键 ⇧⌘L 或在「设置 → 通用 → 界面模式」切回「完整模式」，所有高级工作台功能就会立即恢复。",
+                          "You are likely in Lite Mode (IDE Companion). Press ⇧⌘L or switch back to Full Mode in Settings → General to restore all advanced tools immediately."))
+            }
+        }
+    }
+
     // MARK: - 排版辅助组件
+
+    private func mappingRow(_ gitCmd: String, _ svnDesc: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(gitCmd)
+                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                .frame(minWidth: 165, alignment: .leading)
+            Image(systemName: "arrow.right")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+            Text(svnDesc)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 1)
+    }
 
     private func termRow(_ term: String, _ desc: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {

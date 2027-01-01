@@ -23,7 +23,7 @@ final class UpdateManager {
     }
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.0-alpha"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0-rc.1"
     }
 
     /// 首页是否显示新版本更新横幅

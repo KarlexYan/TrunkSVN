@@ -31,6 +31,10 @@ public enum ChangeTreeBuilder {
         var children: [String: Node] = [:]
         var files: [StatusEntry] = []
 
+        var allPaths: [String] = []
+        var committablePaths: [String] = []
+        var hasConflict = false
+
         init(name: String, fullPath: String) {
             self.name = name
             self.fullPath = fullPath
@@ -66,50 +70,59 @@ public enum ChangeTreeBuilder {
             cur.files.append(entry)
         }
 
-        // 递归压缩单链空目录：若目录自身没有直属文件且只有一个子目录，则把它们合并
-        func compact(_ node: Node) {
-            for child in node.children.values { compact(child) }
+        // 单次自底向上遍历：同时完成单链空目录压缩与目录统计聚合，避免 O(depth * N) 重复遍历
+        func compactAndSummarize(_ node: Node) {
+            for child in node.children.values { compactAndSummarize(child) }
             if node !== root {
                 while node.files.isEmpty && node.children.count == 1, let only = node.children.values.first {
                     node.name = "\(node.name)/\(only.name)"
                     node.fullPath = only.fullPath
                     node.files = only.files
                     node.children = only.children
+                    node.allPaths = only.allPaths
+                    node.committablePaths = only.committablePaths
+                    node.hasConflict = only.hasConflict
+                    return
                 }
             }
-        }
-        compact(root)
-
-        func collectStats(_ node: Node) -> (all: [String], committable: [String], conflict: Bool) {
-            var all: [String] = node.files.map(\.path)
-            var committable: [String] = node.files.filter { $0.effective != .normal }.map(\.path)
-            var conflict = node.files.contains(where: \.isConflicted)
-            for child in node.children.values {
-                let sub = collectStats(child)
-                all += sub.all
-                committable += sub.committable
-                conflict = conflict || sub.conflict
+            var all: [String] = []
+            var committable: [String] = []
+            var conflict = false
+            all.reserveCapacity(node.files.count)
+            committable.reserveCapacity(node.files.count)
+            for f in node.files {
+                all.append(f.path)
+                if f.effective != .normal { committable.append(f.path) }
+                if f.isConflicted { conflict = true }
             }
-            return (all, committable, conflict)
+            for child in node.children.values {
+                all.append(contentsOf: child.allPaths)
+                committable.append(contentsOf: child.committablePaths)
+                if child.hasConflict { conflict = true }
+            }
+            node.allPaths = all
+            node.committablePaths = committable
+            node.hasConflict = conflict
         }
+        compactAndSummarize(root)
 
         var result: [ChangeTreeItem] = []
+        result.reserveCapacity(entries.count + 16)
 
         func emit(_ node: Node, depth: Int) {
             let sortedDirs = node.children.values.sorted {
                 $0.name.localizedStandardCompare($1.name) == .orderedAscending
             }
             for dir in sortedDirs {
-                let st = collectStats(dir)
                 let collapsed = collapsedDirs.contains(dir.fullPath)
                 result.append(.folder(.init(
                     id: dir.fullPath,
                     displayPath: dir.name,
                     depth: depth,
-                    fileCount: st.all.count,
-                    filePaths: st.all,
-                    committablePaths: st.committable,
-                    hasConflict: st.conflict,
+                    fileCount: dir.allPaths.count,
+                    filePaths: dir.allPaths,
+                    committablePaths: dir.committablePaths,
+                    hasConflict: dir.hasConflict,
                     isCollapsed: collapsed
                 )))
                 if !collapsed {

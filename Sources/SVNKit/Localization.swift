@@ -34,21 +34,8 @@ public enum L10n {
         return .system
     }()
 
-    public static var language: AppLanguage {
-        get {
-            lock.lock(); defer { lock.unlock() }
-            return _override
-        }
-        set {
-            lock.lock()
-            _override = newValue
-            lock.unlock()
-            UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey)
-        }
-    }
-
-    public static var resolved: Resolved {
-        switch language {
+    private static func resolveLanguage(_ lang: AppLanguage) -> Resolved {
+        switch lang {
         case .zhHans: return .zhHans
         case .zhHant: return .zhHant
         case .en: return .en
@@ -60,6 +47,29 @@ public enum L10n {
             if pref.hasPrefix("zh") { return .zhHans }
             return .en
         }
+    }
+
+    private static var _cachedResolved: Resolved = resolveLanguage(_override)
+    private static var _traditionalCache: [String: String] = [:]
+    private static let traditionalCacheLimit = 2048
+
+    public static var language: AppLanguage {
+        get {
+            lock.lock(); defer { lock.unlock() }
+            return _override
+        }
+        set {
+            lock.lock()
+            _override = newValue
+            _cachedResolved = resolveLanguage(newValue)
+            lock.unlock()
+            UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey)
+        }
+    }
+
+    public static var resolved: Resolved {
+        lock.lock(); defer { lock.unlock() }
+        return _cachedResolved
     }
 
     /// 常见 macOS / 开发术语的简繁转换表（在 ICU Hans-Hant 字形转换之前应用）
@@ -121,11 +131,27 @@ public enum L10n {
     ]
 
     public static func toTraditional(_ zh: String) -> String {
+        guard !zh.isEmpty else { return zh }
+        lock.lock()
+        if let cached = _traditionalCache[zh] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
         var r = zh
         for (hans, hant) in zhHantTerms {
             if r.contains(hans) { r = r.replacingOccurrences(of: hans, with: hant) }
         }
-        return r.applyingTransform(StringTransform("Hans-Hant"), reverse: false) ?? r
+        let converted = r.applyingTransform(StringTransform("Hans-Hant"), reverse: false) ?? r
+
+        lock.lock()
+        if _traditionalCache.count >= traditionalCacheLimit {
+            _traditionalCache.removeAll(keepingCapacity: true)
+        }
+        _traditionalCache[zh] = converted
+        lock.unlock()
+        return converted
     }
 
     /// 返回当前语言对应的文案（繁體中文自动做术语 + 字形转换，也可传 zhHant 覆盖）

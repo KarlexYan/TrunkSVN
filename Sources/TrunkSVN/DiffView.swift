@@ -44,7 +44,7 @@ enum DiffDisplayItem: Identifiable, Hashable, Sendable {
 struct DiffContent: Sendable {
     var leftTitle: String
     var rightTitle: String
-    var rows: [DiffRow] = []
+    var rowCount: Int = 0
     var allItems: [DiffDisplayItem] = []
     var changeOnlyItems: [DiffDisplayItem] = []
     var changeStarts: [Int] = []
@@ -74,6 +74,7 @@ final class DiffCache: @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [Key: DiffContent] = [:]
     private var order: [Key] = []
+    private var inFlight: Set<Key> = []
     private let capacity = 64
 
     /// 后台低优先级预热若干本地文件的 Diff 缓存，用户逐个点选文件时 0ms 秒开
@@ -88,12 +89,26 @@ final class DiffCache: @unchecked Sendable {
                 if Task.isCancelled { return }
                 let req = DiffRequest.working(e)
                 let key = DiffCache.shared.makeKey(request: req, language: language, ignoreWhitespace: ignoreWhitespace, token: token)
-                if DiffCache.shared.get(key) != nil { continue }
+                if !DiffCache.shared.beginPrewarmIfNeeded(key) { continue }
+                defer { DiffCache.shared.endPrewarm(key) }
                 if let built = try? await DiffLoader.load(req, client: client, ignoreWhitespace: ignoreWhitespace) {
                     DiffCache.shared.set(built, for: key)
                 }
             }
         }
+    }
+
+    private func beginPrewarmIfNeeded(_ key: Key) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if storage[key] != nil || inFlight.contains(key) { return false }
+        inFlight.insert(key)
+        return true
+    }
+
+    private func endPrewarm(_ key: Key) {
+        lock.lock()
+        inFlight.remove(key)
+        lock.unlock()
     }
 
     func makeKey(request: DiffRequest, language: AppLanguage, ignoreWhitespace: Bool, token: Int) -> Key {
@@ -157,7 +172,6 @@ enum DiffLoader {
                 return DiffContent(leftTitle: name, rightTitle: name,
                                    note: L10n.t("文件夹（\(e.effective.label)）\(propsNote)", "Folder (\(e.effective.label))\(propsNote)"))
             }
-            var left = Data(), right = Data()
             let hasBase: Bool = {
                 switch e.item {
                 case .modified, .deleted, .missing, .conflicted, .replaced: return true
@@ -165,14 +179,12 @@ enum DiffLoader {
                 default: return false
                 }
             }()
-            if hasBase {
-                try Task.checkCancellation()
-                left = (try? await c.cat(e.path, revision: .base)) ?? Data()
-            }
+            let shouldReadLocal = FileManager.default.fileExists(atPath: e.path) && e.item != .deleted
             try Task.checkCancellation()
-            if FileManager.default.fileExists(atPath: e.path) && e.item != .deleted {
-                right = (try? Data(contentsOf: URL(fileURLWithPath: e.path))) ?? Data()
-            }
+            async let leftTask: Data = hasBase ? ((try? await c.cat(e.path, revision: .base)) ?? Data()) : Data()
+            let right: Data = shouldReadLocal ? ((try? Data(contentsOf: URL(fileURLWithPath: e.path))) ?? Data()) : Data()
+            let left = await leftTask
+            try Task.checkCancellation()
             return build(left, right,
                          leftTitle: L10n.t("\(name)（BASE r\(e.revision.map(String.init) ?? "-")）", "\(name) (BASE r\(e.revision.map(String.init) ?? "-"))"),
                          rightTitle: L10n.t("\(name)（工作副本）", "\(name) (Working Copy)"),
@@ -188,29 +200,38 @@ enum DiffLoader {
                     note: L10n.t("文件夹远程更新（\(rLabel)）", "Remote folder update (\(rLabel))")
                 )
             }
-            var left = Data(), right = Data()
             let leftTitle: String
+            let needBaseCat: Bool
+            let readLocal: Bool
             if compareWithLocal {
-                if FileManager.default.fileExists(atPath: e.path) && e.item != .deleted {
-                    left = (try? Data(contentsOf: URL(fileURLWithPath: e.path))) ?? Data()
-                }
+                readLocal = FileManager.default.fileExists(atPath: e.path) && e.item != .deleted
+                needBaseCat = false
                 leftTitle = L10n.t("\(name)（我的本地改动）", "\(name) (My Local Edit)")
             } else if e.reposItem == .added {
+                readLocal = false
+                needBaseCat = false
                 leftTitle = L10n.t("（本地尚无此文件）", "(Not Yet in Working Copy)")
             } else {
-                try Task.checkCancellation()
-                left = (try? await c.cat(e.path, revision: .base)) ?? Data()
+                readLocal = false
+                needBaseCat = true
                 leftTitle = L10n.t("\(name)（本地 BASE r\(e.revision.map(String.init) ?? "-")）", "\(name) (Local BASE r\(e.revision.map(String.init) ?? "-"))")
             }
 
-            let rightTitle: String
-            if e.reposItem == .deleted {
-                rightTitle = L10n.t("（远程已删除）", "(Deleted on Remote)")
-            } else {
-                try Task.checkCancellation()
-                right = try await c.cat(remoteURL, revision: .head, pegRevision: nil, authURL: remoteURL)
-                rightTitle = L10n.t("\(name)（远程 HEAD）", "\(name) (Remote HEAD)")
-            }
+            let needRemoteCat = e.reposItem != .deleted
+            let rightTitle = needRemoteCat
+                ? L10n.t("\(name)（远程 HEAD）", "\(name) (Remote HEAD)")
+                : L10n.t("（远程已删除）", "(Deleted on Remote)")
+
+            try Task.checkCancellation()
+            // 并发拉取本地 BASE 与远程 HEAD，大幅缩短更新前预览等待时间
+            async let leftTask: Data = needBaseCat
+                ? ((try? await c.cat(e.path, revision: .base)) ?? Data())
+                : (readLocal ? ((try? Data(contentsOf: URL(fileURLWithPath: e.path))) ?? Data()) : Data())
+            async let rightTask: Data = needRemoteCat
+                ? try await c.cat(remoteURL, revision: .head, pegRevision: nil, authURL: remoteURL)
+                : Data()
+            let left = await leftTask
+            let right = try await rightTask
             return build(left, right, leftTitle: leftTitle, rightTitle: rightTitle, ignoreWhitespace: ignoreWhitespace)
 
         case .revision(let root, let p, let rev):
@@ -226,17 +247,23 @@ enum DiffLoader {
             switch p.action {
             case "A", "R":
                 if let from = p.copyFromPath, let fromRev = p.copyFromRevision {
-                    left = (try? await c.cat(root.appendingURLPath(from), pegRevision: fromRev, authURL: root)) ?? Data()
                     leftTitle = L10n.t("\(from.lastURLComponent) r\(fromRev)（复制源）", "\(from.lastURLComponent) r\(fromRev) (Copy Source)")
+                    async let lTask = try? await c.cat(root.appendingURLPath(from), pegRevision: fromRev, authURL: root)
+                    async let rTask = c.cat(url, pegRevision: rev, authURL: root)
+                    left = await lTask ?? Data()
+                    right = try await rTask
                 } else {
                     leftTitle = L10n.t("（新文件）", "(New File)")
+                    right = try await c.cat(url, pegRevision: rev, authURL: root)
                 }
-                right = try await c.cat(url, pegRevision: rev, authURL: root)
             case "D":
                 left = try await c.cat(url, pegRevision: rev - 1, authURL: root)
             default:
-                left = try await c.cat(url, revision: .number(rev - 1), pegRevision: rev, authURL: root)
-                right = try await c.cat(url, pegRevision: rev, authURL: root)
+                // 并发拉取 r(rev-1) 与 r(rev)，日志差异加载速度翻倍
+                async let lTask = c.cat(url, revision: .number(rev - 1), pegRevision: rev, authURL: root)
+                async let rTask = c.cat(url, pegRevision: rev, authURL: root)
+                left = try await lTask
+                right = try await rTask
             }
             return build(left, right, leftTitle: leftTitle,
                          rightTitle: p.action == "D" ? L10n.t("（已删除）", "(Deleted)") : "\(name) r\(rev)",
@@ -253,13 +280,14 @@ enum DiffLoader {
                 return DiffContent(leftTitle: "\(name)@\(oldRev.arg)", rightTitle: "\(name)@\(newRev.arg)",
                                    note: L10n.t("文件夹（\(actionLabel(action))）", "Folder (\(actionLabel(action)))"))
             }
-            var left = Data(), right = Data()
-            if action != "A" {
-                left = (try? await c.cat(oldURL, revision: oldRev, pegRevision: nil, authURL: oldURL)) ?? Data()
-            }
-            if action != "D" {
-                right = (try? await c.cat(newURL, revision: newRev, pegRevision: nil, authURL: newURL)) ?? Data()
-            }
+            // 并发拉取左右两个远程分支/版本文件内容
+            async let lTask: Data = action != "A"
+                ? ((try? await c.cat(oldURL, revision: oldRev, pegRevision: nil, authURL: oldURL)) ?? Data())
+                : Data()
+            async let rTask: Data = action != "D"
+                ? ((try? await c.cat(newURL, revision: newRev, pegRevision: nil, authURL: newURL)) ?? Data())
+                : Data()
+            let (left, right) = await (lTask, rTask)
             return build(left, right,
                          leftTitle: action == "A" ? L10n.t("（不存在）", "(Not Present)") : "\(oldURL.lastURLComponent)@\(oldRev.arg)",
                          rightTitle: action == "D" ? L10n.t("（已删除）", "(Deleted)") : "\(newURL.lastURLComponent)@\(newRev.arg)",
@@ -295,7 +323,7 @@ enum DiffLoader {
         return DiffContent(
             leftTitle: leftTitle,
             rightTitle: rightTitle,
-            rows: rows,
+            rowCount: rows.count,
             allItems: allItems,
             changeOnlyItems: changeOnly,
             changeStarts: starts,
@@ -396,7 +424,7 @@ struct DiffView: View {
             if let content {
                 header(content)
                 Divider()
-                if let note = content.note, content.rows.isEmpty || content.isBinary {
+                if let note = content.note, content.rowCount == 0 || content.isBinary {
                     placeholder(note, icon: content.isBinary ? "doc.zipper" : "doc")
                 } else {
                     DiffRowsView(
@@ -439,7 +467,7 @@ struct DiffView: View {
             Text(c.leftTitle).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "arrow.right").foregroundStyle(.secondary)
             Text(c.rightTitle).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-            if !c.rows.isEmpty {
+            if c.rowCount > 0 {
                 Text("+\(c.addedCount)").foregroundStyle(.green).monospacedDigit()
                 Text("-\(c.removedCount)").foregroundStyle(.red).monospacedDigit()
                 if !c.encoding.isEmpty && c.encoding != "UTF-8" {
@@ -571,8 +599,9 @@ struct DiffRowsView: View {
                     .overlay {
                         if !wrapLines && maxScrollX > 0 {
                             HorizontalScrollWheelMonitor { dx in
-                                let next = min(max(0, hOffset - dx), maxScrollX)
-                                if next != hOffset { hOffset = next }
+                                let raw = min(max(0, hOffset - dx), maxScrollX)
+                                let snapped = (raw * 2).rounded() / 2
+                                if snapped != hOffset { hOffset = snapped }
                             }
                             .allowsHitTesting(false)
                         }

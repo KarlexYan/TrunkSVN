@@ -17,8 +17,11 @@ final class WorkingCopyModel {
     let ref: WorkingCopyRef
     var info: InfoEntry?
     var entries: [StatusEntry] = []
-    var checked: Set<String> = []
+    var checked: Set<String> = [] {
+        didSet { recomputeCheckedCount() }
+    }
     var selection: Set<String> = []
+    var checkedCommittableCount: Int = 0
     var loading = false
     var loadError: String?
     var checkRemote = false {
@@ -43,6 +46,8 @@ final class WorkingCopyModel {
     var conflictedCount: Int = 0
 
     @ObservationIgnored private var entryByPath: [String: StatusEntry] = [:]
+    @ObservationIgnored private var derivedVersion: Int = 0
+    @ObservationIgnored private var treeCache: [String: (version: Int, collapsed: Set<String>, items: [ChangeTreeItem])] = [:]
     @ObservationIgnored var lastRefreshToken: Int = -1
 
     init(ref: WorkingCopyRef) { self.ref = ref }
@@ -51,6 +56,28 @@ final class WorkingCopyModel {
     var authURL: String? { info?.url }
 
     func entry(for path: String) -> StatusEntry? { entryByPath[path] }
+
+    private func recomputeCheckedCount() {
+        var count = 0
+        for p in checked {
+            if let e = entryByPath[p], e.effective != .normal {
+                count += 1
+            }
+        }
+        if checkedCommittableCount != count {
+            checkedCommittableCount = count
+        }
+    }
+
+    /// 缓存压缩目录树构建结果：点击选中行、勾选复选框或输入提交说明时 O(1) 命中缓存，零重复构树与排序
+    func cachedTreeItems(for entries: [StatusEntry], groupKey: String, collapsedDirs: Set<String>) -> [ChangeTreeItem] {
+        if let hit = treeCache[groupKey], hit.version == derivedVersion, hit.collapsed == collapsedDirs {
+            return hit.items
+        }
+        let built = ChangeTreeBuilder.build(from: entries, collapsedDirs: collapsedDirs)
+        treeCache[groupKey] = (derivedVersion, collapsedDirs, built)
+        return built
+    }
 
     var selectedEntries: [StatusEntry] {
         selection.compactMap { entryByPath[$0] }
@@ -103,6 +130,9 @@ final class WorkingCopyModel {
         allCustomChangelistNames = allCustomNames
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         conflictedCount = conflicts
+        derivedVersion &+= 1
+        treeCache.removeAll(keepingCapacity: true)
+        recomputeCheckedCount()
     }
 
     func reload(_ ops: OperationController, forceInfo: Bool = true) async {
@@ -159,7 +189,12 @@ final class WorkingCopyModel {
             lastLoaded = Date()
 
             WorkspaceMonitor.shared.syncFromEntries(sortedEntries, for: ref.id, includeIncoming: wantRemote)
-            FinderBridge.shared.scheduleRefresh(for: wcPath, delayMs: 350)
+            if wantIgnored {
+                // 已带 --no-ignore 获取完整条目时直接喂给 FinderBridge，省去一次重复的 svn status --no-ignore 子进程
+                FinderBridge.shared.ingestEntries(sortedEntries, for: wcPath)
+            } else {
+                FinderBridge.shared.scheduleRefresh(for: wcPath, delayMs: 350)
+            }
 
             // 后台低优先级预热前 5 个改动文件的 Diff 缓存，点击切换文件时 0ms 秒开
             let app = AppModel.shared
@@ -258,7 +293,7 @@ struct WorkingCopyView: View {
             case .changes:
                 ChangesView(wc: wc, sheet: $sheet)
             case .log:
-                LogView(target: LogTarget(target: wc.path, title: ref.name, wcPath: wc.path))
+                LogView(target: LogTarget(target: wc.path, title: ref.name, wcPath: wc.path), initialInfo: wc.info)
                     .id(model.refreshToken)
             }
         }

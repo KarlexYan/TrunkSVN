@@ -81,7 +81,7 @@ final class FinderSync: FIFinderSync {
     }
 
     override func beginObservingDirectory(at url: URL) {
-        triggerHostRefreshIfNeeded()
+        triggerHostRefreshIfNeeded(for: url.path)
         fetchStatus()
     }
 
@@ -103,11 +103,16 @@ final class FinderSync: FIFinderSync {
         FIFinderSyncController.default().setBadgeIdentifier(badge, for: url)
     }
 
-    private func triggerHostRefreshIfNeeded() {
+    private func triggerHostRefreshIfNeeded(for path: String? = nil) {
         let now = Date()
         guard now.timeIntervalSince(lastTriggerTime) >= 1.5 else { return }
         lastTriggerTime = now
-        var req = URLRequest(url: Self.refreshEndpoint)
+        var url = Self.refreshEndpoint
+        if let path, var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            comps.queryItems = [URLQueryItem(name: "path", value: normalize(path))]
+            if let built = comps.url { url = built }
+        }
+        var req = URLRequest(url: url)
         req.httpMethod = "POST"
         session.dataTask(with: req) { _, _, _ in }.resume()
     }

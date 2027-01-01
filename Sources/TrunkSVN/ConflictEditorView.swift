@@ -156,17 +156,33 @@ struct CodeConflictTextView: NSViewRepresentable {
         weak var textView: NSTextView?
         var isEditing = false
         var lastJumpToken = 0
+        private var highlightWorkItem: DispatchWorkItem?
 
         init(_ parent: CodeConflictTextView) {
             self.parent = parent
         }
 
+        deinit { highlightWorkItem?.cancel() }
+
         func textDidChange(_ notification: Notification) {
             guard let tv = textView else { return }
             isEditing = true
-            parent.text = tv.string
-            parent.applyConflictHighlighting(to: tv)
+            let current = tv.string
+            parent.text = current
             isEditing = false
+
+            highlightWorkItem?.cancel()
+            // 小文件实时高亮；大文件（> 20 KB）做 110ms 防抖避免每次击键全篇重刷卡顿
+            if current.utf8.count <= 20_480 {
+                parent.applyConflictHighlighting(to: tv)
+            } else {
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self, let tv = self.textView else { return }
+                    self.parent.applyConflictHighlighting(to: tv)
+                }
+                highlightWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.11, execute: item)
+            }
         }
     }
 }

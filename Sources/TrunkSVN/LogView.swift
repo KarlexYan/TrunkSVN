@@ -5,12 +5,16 @@ import SwiftUI
 /// 提交日志视图：可嵌入工作副本的「日志」标签，也可在独立窗口打开（文件日志 / 仓库日志）
 struct LogView: View {
     let target: LogTarget
+    /// 当工作副本已持有 info 缓存时直接传入，切换「日志」标签可跳过一次冗余的 svn info 子进程
+    var initialInfo: InfoEntry? = nil
     @Environment(AppModel.self) private var model
     @Environment(OperationController.self) private var ops
     @Environment(\.openWindow) private var openWindow
 
     @State private var info: InfoEntry?
     @State private var entries: [LogEntry] = []
+    @State private var filteredEntries: [LogEntry] = []
+    @State private var entryByRev: [Int: LogEntry] = [:]
     @State private var selectedRevs: Set<Int> = []
     @State private var selectedPathID: String?
     @State private var filter = ""
@@ -20,10 +24,13 @@ struct LogView: View {
     @State private var error: String?
     @State private var exportRequest: IncrementalExportRequest?
 
-    private var filteredEntries: [LogEntry] {
-        guard !filter.isEmpty else { return entries }
+    private func rebuildFiltered() {
+        if filter.isEmpty {
+            filteredEntries = entries
+            return
+        }
         let q = filter
-        return entries.filter { e in
+        filteredEntries = entries.filter { e in
             String(e.revision).contains(q)
                 || "r\(e.revision)".localizedCaseInsensitiveContains(q)
                 || e.author.localizedCaseInsensitiveContains(q)
@@ -33,12 +40,12 @@ struct LogView: View {
     }
 
     private var selectedEntries: [LogEntry] {
-        entries.filter { selectedRevs.contains($0.revision) }
+        selectedRevs.sorted(by: >).compactMap { entryByRev[$0] }
     }
 
     private var selectedEntry: LogEntry? {
         guard let maxRev = selectedRevs.max() else { return nil }
-        return entries.first { $0.revision == maxRev }
+        return entryByRev[maxRev]
     }
 
     private var selectedPath: ChangedPath? {
@@ -79,6 +86,7 @@ struct LogView: View {
             }
         }
         .task(id: target) { await reload() }
+        .onChange(of: filter) { _, _ in rebuildFiltered() }
         .sheet(item: $exportRequest) { req in
             IncrementalExportSheet(request: req)
         }
@@ -373,10 +381,19 @@ struct LogView: View {
         defer { loading = false }
         let c = model.client
         do {
-            let i = try await c.info(target.target)
-            info = i
-            let list = try await c.log(target.target, limit: model.logPageSize, stopOnCopy: stopOnCopy, authURL: i.url)
+            let resolvedInfo: InfoEntry
+            if let existing = info ?? initialInfo {
+                resolvedInfo = existing
+                info = existing
+            } else {
+                let fetched = try await c.info(target.target)
+                resolvedInfo = fetched
+                info = fetched
+            }
+            let list = try await c.log(target.target, limit: model.logPageSize, stopOnCopy: stopOnCopy, authURL: resolvedInfo.url)
             entries = list
+            entryByRev = Dictionary(list.map { ($0.revision, $0) }, uniquingKeysWith: { a, _ in a })
+            rebuildFiltered()
             hasMore = list.count >= model.logPageSize && (list.last?.revision ?? 1) > 1
             if selectedRevs.isEmpty || selectedRevs.intersection(entries.map(\.revision)).isEmpty {
                 if let first = entries.first {
@@ -398,9 +415,10 @@ struct LogView: View {
         do {
             let more = try await c.log(target.target, limit: model.logPageSize, startRevision: lastRev - 1,
                                        stopOnCopy: stopOnCopy, authURL: info?.url)
-            let existing = Set(entries.map(\.revision))
-            let added = more.filter { !existing.contains($0.revision) }
+            let added = more.filter { entryByRev[$0.revision] == nil }
             entries.append(contentsOf: added)
+            for e in added { entryByRev[e.revision] = e }
+            rebuildFiltered()
             hasMore = more.count >= model.logPageSize && (more.last?.revision ?? 1) > 1
         } catch {
             ops.errorMessage = error.localizedDescription

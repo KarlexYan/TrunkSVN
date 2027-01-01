@@ -12,8 +12,10 @@ struct BlameWindowView: View {
     @State private var currentRevision: Int?
     @State private var revisionStack: [Int?] = []
     @State private var result: BlameResult?
+    @State private var preparedLines: [PreparedBlameLine] = []
+    @State private var displayedLines: [PreparedBlameLine] = []
+    @State private var lineByNumber: [Int: BlameLine] = [:]
     @State private var revLineCounts: [Int: Int] = [:]
-    @State private var dateRange: (min: TimeInterval, max: TimeInterval)?
     @State private var maxCodePixelWidth: CGFloat = 560
 
     @State private var loading = false
@@ -36,16 +38,20 @@ struct BlameWindowView: View {
         target.pegRevision
     }
 
-    private var displayedLines: [BlameLine] {
-        guard let lines = result?.lines else { return [] }
+    private func rebuildDisplayedLines() {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return lines }
-        return lines.filter { line in
+        guard !q.isEmpty else {
+            displayedLines = preparedLines
+            return
+        }
+        let localLabel = L("本地", "Local")
+        displayedLines = preparedLines.filter { item in
+            let line = item.line
             if line.text.localizedCaseInsensitiveContains(q) { return true }
             if let a = line.author, a.localizedCaseInsensitiveContains(q) { return true }
             if let r = line.revision {
                 if "r\(r)".localizedCaseInsensitiveContains(q) || String(r) == q { return true }
-            } else if L("本地", "Local").localizedCaseInsensitiveContains(q) {
+            } else if localLabel.localizedCaseInsensitiveContains(q) {
                 return true
             }
             if String(line.lineNumber) == q { return true }
@@ -55,7 +61,7 @@ struct BlameWindowView: View {
 
     private var selectedLine: BlameLine? {
         guard let n = selectedLineNumber else { return nil }
-        return result?.lines.first { $0.lineNumber == n }
+        return lineByNumber[n]
     }
 
     private var revisionBadgeText: String {
@@ -84,6 +90,9 @@ struct BlameWindowView: View {
         }
         .onChange(of: ignoreWhitespace) { _, _ in
             Task { await reload() }
+        }
+        .onChange(of: filterText) { _, _ in
+            rebuildDisplayedLines()
         }
         .onChange(of: selectedLineNumber) { _, _ in
             if let rev = selectedLine?.revision {
@@ -259,24 +268,25 @@ struct BlameWindowView: View {
                 } else {
                     ScrollView([.vertical, .horizontal]) {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(lines.enumerated()), id: \.element.id) { idx, line in
+                            ForEach(Array(lines.enumerated()), id: \.element.id) { idx, prepared in
+                                let line = prepared.line
                                 let sameBlockAsPrev = idx > 0
-                                    && lines[idx - 1].revision == line.revision
-                                    && lines[idx - 1].lineNumber == line.lineNumber - 1
+                                    && lines[idx - 1].line.revision == line.revision
+                                    && lines[idx - 1].line.lineNumber == line.lineNumber - 1
                                 let isSelected = line.lineNumber == selectedLineNumber
                                 let isSameRevision = selectedRev != nil && line.revision == selectedRev
                                 BlameCodeRow(
-                                    line: line,
+                                    prepared: prepared,
                                     isBlockStart: !sameBlockAsPrev,
                                     isSelected: isSelected,
                                     isSameRevision: isSameRevision,
                                     showHeatmap: showHeatmap,
-                                    heatColor: heatmapColor(for: line),
-                                    heatIntensity: heatIntensity(for: line),
                                     numberWidth: numberColWidth,
                                     minCodeWidth: maxCodePixelWidth,
-                                    colorScheme: colorScheme
+                                    colorScheme: colorScheme,
+                                    language: model.language
                                 )
+                                .equatable()
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     selectedLineNumber = line.lineNumber
@@ -295,7 +305,7 @@ struct BlameWindowView: View {
 
     private var columnHeader: some View {
         HStack(spacing: 0) {
-            Color.clear.frame(width: 5)
+            Spacer().frame(width: 5)
             Text(L("版本", "Rev"))
                 .frame(width: 68, alignment: .trailing)
                 .padding(.trailing, 8)
@@ -524,10 +534,13 @@ struct BlameWindowView: View {
 
     private func recomputeMetrics(_ res: BlameResult) {
         var counts: [Int: Int] = [:]
+        var byNum: [Int: BlameLine] = [:]
+        byNum.reserveCapacity(res.lines.count)
         var minT = Double.greatestFiniteMagnitude
         var maxT = -Double.greatestFiniteMagnitude
         var maxCols = 64
         for line in res.lines {
+            byNum[line.lineNumber] = line
             if let r = line.revision {
                 counts[r, default: 0] += 1
             }
@@ -539,22 +552,37 @@ struct BlameWindowView: View {
             let len = line.text.count
             if len > maxCols { maxCols = len }
         }
+        let range: (min: TimeInterval, max: TimeInterval)? = minT <= maxT ? (minT, maxT) : nil
+        var prepared: [PreparedBlameLine] = []
+        prepared.reserveCapacity(res.lines.count)
+        for line in res.lines {
+            let intensity = Self.computeHeatIntensity(for: line, range: range)
+            let color = Self.computeHeatmapColor(isLocal: line.revision == nil, intensity: intensity)
+            let dateStr = line.date.map { BlameDateFmt.short.string(from: $0) } ?? ""
+            prepared.append(PreparedBlameLine(
+                line: line,
+                dateString: dateStr,
+                heatColor: color,
+                heatIntensity: intensity
+            ))
+        }
         revLineCounts = counts
-        dateRange = minT <= maxT ? (minT, maxT) : nil
+        lineByNumber = byNum
+        preparedLines = prepared
         maxCodePixelWidth = min(max(560, CGFloat(maxCols) * 7.4 + 32), 6400)
+        rebuildDisplayedLines()
     }
 
-    private func heatIntensity(for line: BlameLine) -> Double {
+    private static func computeHeatIntensity(for line: BlameLine, range: (min: TimeInterval, max: TimeInterval)?) -> Double {
         if line.revision == nil { return 1.0 }
-        guard let d = line.date, let range = dateRange else { return 0.5 }
+        guard let d = line.date, let range else { return 0.5 }
         let span = range.max - range.min
         if span <= 1 { return 0.5 }
         return min(max((d.timeIntervalSince1970 - range.min) / span, 0), 1)
     }
 
-    private func heatmapColor(for line: BlameLine) -> Color {
-        if line.revision == nil { return .green }
-        let t = heatIntensity(for: line)
+    private static func computeHeatmapColor(isLocal: Bool, intensity t: Double) -> Color {
+        if isLocal { return .green }
         if t < 0.5 {
             let p = t * 2.0
             let r = 0.26 + (0.14 - 0.26) * p
@@ -606,17 +634,28 @@ private enum BlameDateFmt {
     }()
 }
 
-private struct BlameCodeRow: View {
+private struct PreparedBlameLine: Identifiable, Equatable {
     let line: BlameLine
+    let dateString: String
+    let heatColor: Color
+    let heatIntensity: Double
+    var id: Int { line.id }
+}
+
+private struct BlameCodeRow: View, Equatable {
+    let prepared: PreparedBlameLine
     let isBlockStart: Bool
     let isSelected: Bool
     let isSameRevision: Bool
     let showHeatmap: Bool
-    let heatColor: Color
-    let heatIntensity: Double
     let numberWidth: CGFloat
     let minCodeWidth: CGFloat
     let colorScheme: ColorScheme
+    let language: AppLanguage
+
+    private var line: BlameLine { prepared.line }
+    private var heatColor: Color { prepared.heatColor }
+    private var heatIntensity: Double { prepared.heatIntensity }
 
     private var gutterTint: Color {
         if isSelected {
@@ -671,7 +710,7 @@ private struct BlameCodeRow: View {
                     .padding(.trailing, 6)
                     .opacity(isBlockStart || isSelected ? 0.92 : 0.0)
 
-                Text(line.date.map { BlameDateFmt.short.string(from: $0) } ?? "")
+                Text(prepared.dateString)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .frame(width: 78, alignment: .leading)

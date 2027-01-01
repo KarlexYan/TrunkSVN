@@ -224,9 +224,10 @@ cp "$DIST/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 rm -f "$DIST/AppIcon.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
+HOST_ARCH="$(uname -m)"
 swiftc -O -parse-as-library -application-extension \
     -sdk "$SDK_PATH" \
-    -target arm64-apple-macos14.0 \
+    -target "${HOST_ARCH}-apple-macos14.0" \
     -module-name "$EXT_NAME" \
     -framework Cocoa \
     -framework FinderSync \

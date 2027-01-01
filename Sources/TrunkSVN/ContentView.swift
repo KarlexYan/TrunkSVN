@@ -550,9 +550,11 @@ struct ContentView: View {
     }
 
     private func refreshEnvironmentStatus() {
-        finderEnabled = FinderBridge.extensionStatus().enabled
         Task {
-            svnVersionText = try? await model.client.version()
+            async let extStatus = Task.detached(priority: .utility) { FinderBridge.extensionStatus().enabled }.value
+            async let ver = try? await model.client.version()
+            finderEnabled = await extStatus
+            svnVersionText = await ver
         }
     }
 

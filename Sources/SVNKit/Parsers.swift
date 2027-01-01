@@ -14,19 +14,25 @@ enum SVNParsers {
             for e in cl.all("entry") { entries.append((e, clName)) }
         }
         let rootPrefix = wcRoot.hasSuffix("/") ? wcRoot : wcRoot + "/"
+        let fm = FileManager.default
+        result.reserveCapacity(entries.count)
         for (e, clName) in entries {
             guard let rawPath = e["path"], let wc = e.child("wc-status") else { continue }
             let abs = rawPath.hasPrefix("/") ? rawPath : (rootPrefix + rawPath)
             var rel = abs.hasPrefix(rootPrefix) ? String(abs.dropFirst(rootPrefix.count)) : abs
             if abs == wcRoot || rawPath == "." { rel = "." }
+            let itemKind = StatusKind(rawValue: wc["item"] ?? "none") ?? .none
             let lock = wc.child("lock")
             let repos = e.child("repos-status")
             var isDir: ObjCBool = false
-            FileManager.default.fileExists(atPath: abs, isDirectory: &isDir)
+            // 被忽略条目（如 node_modules / target）在 --no-ignore 扫描中动辄数千条，跳过 stat() 系统调用显著降低 IO 开销
+            if itemKind != .ignored {
+                fm.fileExists(atPath: abs, isDirectory: &isDir)
+            }
             result.append(StatusEntry(
                 path: abs,
                 relativePath: rel,
-                item: StatusKind(rawValue: wc["item"] ?? "none") ?? .none,
+                item: itemKind,
                 props: StatusKind(rawValue: wc["props"] ?? "none") ?? .none,
                 revision: wc["revision"].flatMap(Int.init),
                 treeConflicted: wc["tree-conflicted"] == "true",

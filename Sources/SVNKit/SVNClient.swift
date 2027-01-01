@@ -67,6 +67,8 @@ public final class SVNClient: Sendable {
 
     /// 确保 OpenSSL 3 兼容配置存在（降低最低协议至 TLSv1，现代服务器仍优先协商 TLS 1.3）
     private static let legacyOpenSSLConfigLock = NSLock()
+    private static var cachedLegacyOpenSSLConfigPath: String?
+    private static var verifiedExecutablePaths: Set<String> = []
     private static let legacyOpenSSLConfigContent = """
     openssl_conf = openssl_init
 
@@ -85,6 +87,7 @@ public final class SVNClient: Sendable {
     private static func ensureLegacyOpenSSLConfigPath() -> String? {
         legacyOpenSSLConfigLock.lock()
         defer { legacyOpenSSLConfigLock.unlock() }
+        if let cached = cachedLegacyOpenSSLConfigPath { return cached }
         let fm = FileManager.default
         let dir: URL
         if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
@@ -94,13 +97,31 @@ public final class SVNClient: Sendable {
             dir = fm.temporaryDirectory
         }
         let file = dir.appendingPathComponent("openssl-legacy.cnf")
-        if fm.fileExists(atPath: file.path) { return file.path }
+        if fm.fileExists(atPath: file.path) {
+            cachedLegacyOpenSSLConfigPath = file.path
+            return file.path
+        }
         do {
             try legacyOpenSSLConfigContent.write(to: file, atomically: true, encoding: .utf8)
+            cachedLegacyOpenSSLConfigPath = file.path
             return file.path
         } catch {
             return nil
         }
+    }
+
+    private static func isVerifiedExecutable(_ path: String) -> Bool {
+        legacyOpenSSLConfigLock.lock()
+        if verifiedExecutablePaths.contains(path) {
+            legacyOpenSSLConfigLock.unlock()
+            return true
+        }
+        legacyOpenSSLConfigLock.unlock()
+        guard FileManager.default.isExecutableFile(atPath: path) else { return false }
+        legacyOpenSSLConfigLock.lock()
+        verifiedExecutablePaths.insert(path)
+        legacyOpenSSLConfigLock.unlock()
+        return true
     }
 
     private func buildEnvironment() -> [String: String] {
@@ -123,7 +144,7 @@ public final class SVNClient: Sendable {
                     cwd: String? = nil,
                     handle: ProcessHandle? = nil,
                     onLine: (@Sendable (String, Bool) -> Void)? = nil) async throws -> ProcessResult {
-        guard FileManager.default.isExecutableFile(atPath: config.svnPath) else { throw SVNError.svnNotFound }
+        guard Self.isVerifiedExecutable(config.svnPath) else { throw SVNError.svnNotFound }
         let key = authURL.flatMap { CredentialStore.key(for: $0) }
         var cred: Credential? = key.flatMap { auth.stored($0) }
         var shouldSave = false
@@ -504,10 +525,13 @@ public final class SVNClient: Sendable {
 
     // MARK: - 工具
 
+    private static let revisionRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?:Committed|Updated to|At|Checked out|Exported) revision (\d+)\."#
+    )
+
     /// 从 "Committed revision 12." / "At revision 12." / "Updated to revision 12." 中取版本号
     static func parseRevision(_ out: String) -> Int? {
-        let pattern = #"(?:Committed|Updated to|At|Checked out|Exported) revision (\d+)\."#
-        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        guard let re = revisionRegex else { return nil }
         let ns = out as NSString
         let matches = re.matches(in: out, range: NSRange(location: 0, length: ns.length))
         guard let m = matches.last else { return nil }

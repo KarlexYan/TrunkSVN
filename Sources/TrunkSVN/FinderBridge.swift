@@ -126,7 +126,18 @@ final class FinderBridge {
         }
     }
 
-    private func rebuildSnapshot() async {
+    /// 当工作副本已携带 `--no-ignore` 完成 status 扫描时，直接复用条目生成角标快照，免去二次子进程开销
+    func ingestEntries(_ entries: [StatusEntry], for wcRoot: String) {
+        let root = Self.normalize(wcRoot)
+        let badges = Self.buildBadges(root: root, entries: entries)
+        perRootCache[root] = badges
+        pendingTargets.remove(root)
+        Task { [weak self] in
+            await self?.rebuildSnapshot(skipScan: true)
+        }
+    }
+
+    private func rebuildSnapshot(skipScan: Bool = false) async {
         let model = AppModel.shared
         let normalizedRoots = model.workingCopies.map { Self.normalize($0.path) }
         let lang: String = {
@@ -139,10 +150,12 @@ final class FinderBridge {
         let isLite = model.isLiteMode
         let cfg = SVNConfig(svnPath: model.svnPath, trustServerCert: model.trustServerCert, allowLegacyTLS: model.allowLegacyTLS)
 
-        let fullRefresh = pendingFullRefresh
-        let dirtySet = pendingTargets
-        pendingFullRefresh = false
-        pendingTargets.removeAll()
+        let fullRefresh = skipScan ? false : pendingFullRefresh
+        let dirtySet = skipScan ? [] : pendingTargets
+        if !skipScan {
+            pendingFullRefresh = false
+            pendingTargets.removeAll()
+        }
 
         let currentCache = perRootCache
         let rootsToScan: [String] = fullRefresh
@@ -236,13 +249,16 @@ final class FinderBridge {
     }
 
     nonisolated private static func scanRoot(_ root: String, client: SVNClient) async -> PerRootBadges {
+        guard let entries = try? await client.status(root, showUpdates: false, noIgnore: true, authURL: nil) else {
+            return PerRootBadges(root: root, exact: [root: "normal"], ignored: [], unversionedDirs: [])
+        }
+        return buildBadges(root: root, entries: entries)
+    }
+
+    nonisolated private static func buildBadges(root: String, entries: [StatusEntry]) -> PerRootBadges {
         var exact: [String: String] = [root: "normal"]
         var ignored: [String] = []
         var unversionedDirs: [String] = []
-
-        guard let entries = try? await client.status(root, showUpdates: false, noIgnore: true, authURL: nil) else {
-            return PerRootBadges(root: root, exact: exact, ignored: ignored, unversionedDirs: unversionedDirs)
-        }
 
         // 优先级：conflicted(4) > modified/deleted/missing/replaced(3) > added(2) > normal(1)
         func priority(_ badge: String) -> Int {
@@ -466,7 +482,26 @@ final class FinderBridge {
             let firstLine = reqText.split(separator: "\r\n").first.map(String.init) ?? ""
             let body: Data
             if firstLine.contains("POST /refresh") {
-                Task { @MainActor in self.scheduleRefresh(delayMs: 50) }
+                let requestedPath: String? = {
+                    let parts = firstLine.split(separator: " ")
+                    guard parts.count >= 2,
+                          let comps = URLComponents(string: "http://127.0.0.1" + String(parts[1])) else { return nil }
+                    return comps.queryItems?.first(where: { $0.name == "path" })?.value
+                }()
+                Task { @MainActor in
+                    if let raw = requestedPath {
+                        let norm = Self.normalize(raw)
+                        if let matched = AppModel.shared.workingCopies.first(where: {
+                            let r = Self.normalize($0.path)
+                            return norm == r || norm.hasPrefix(r + "/")
+                        }) {
+                            // 仅增量刷新 Finder 当前浏览的工作副本，避免重扫全部其他仓库
+                            self.scheduleRefresh(for: matched.path, delayMs: 120)
+                            return
+                        }
+                    }
+                    self.scheduleRefresh(delayMs: 120)
+                }
                 body = Data("{\"ok\":true}".utf8)
             } else {
                 body = self.currentJSON()
@@ -489,7 +524,7 @@ final class FinderBridge {
     }
 
     /// 检查 Finder 扩展是否已在系统中注册并启用
-    static func extensionStatus() -> (installed: Bool, enabled: Bool) {
+    nonisolated static func extensionStatus() -> (installed: Bool, enabled: Bool) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
         p.arguments = ["-m", "-p", "com.apple.FinderSync"]

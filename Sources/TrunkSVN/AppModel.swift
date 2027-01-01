@@ -399,7 +399,20 @@ enum Fmt {
 
     static func size(_ s: Int64?) -> String {
         guard let s else { return "" }
-        return ByteCountFormatter.string(fromByteCount: s, countStyle: .file)
+        if s < 1000 {
+            let unit = L10n.t("字节", "B", zhHant: "位元組")
+            return "\(s) \(unit)"
+        }
+        let kb = Double(s) / 1000.0
+        if kb < 1000.0 {
+            return kb < 10 ? String(format: "%.1f KB", kb) : String(format: "%.0f KB", kb)
+        }
+        let mb = kb / 1000.0
+        if mb < 1000.0 {
+            return String(format: "%.1f MB", mb)
+        }
+        let gb = mb / 1000.0
+        return String(format: "%.2f GB", gb)
     }
 
     static func firstLine(_ s: String) -> String {

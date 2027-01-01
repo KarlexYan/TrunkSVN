@@ -375,7 +375,7 @@ struct ChangesView: View {
             guard key.hasPrefix(prefix) else { return nil }
             return String(key.dropFirst(prefix.count))
         })
-        return ChangeTreeBuilder.build(from: entries, collapsedDirs: localCollapsed)
+        return wc.cachedTreeItems(for: entries, groupKey: groupKey, collapsedDirs: localCollapsed)
             .map { ScopedTreeItem(groupKey: groupKey, item: $0) }
     }
 
@@ -965,10 +965,9 @@ private struct WorkingCopyCommitBox: View {
         }
         .padding(10)
         .sheet(isPresented: $showGuardSheet) {
-            let checkedCount = wc.entries.reduce(0) { $0 + ((wc.checked.contains($1.path) && $1.effective != .normal) ? 1 : 0) }
             PreCommitGuardSheet(
                 issues: guardIssues,
-                totalCheckedCount: checkedCount,
+                totalCheckedCount: wc.checkedCommittableCount,
                 onUncheckRiskyAndReturn: { riskyPaths in
                     for p in riskyPaths { wc.checked.remove(p) }
                 },
@@ -1046,7 +1045,7 @@ private struct CommitActionFooter: View {
     let onCommit: ([StatusEntry]) -> Void
 
     var body: some View {
-        let checkedCount = wc.entries.reduce(0) { $0 + ((wc.checked.contains($1.path) && $1.effective != .normal) ? 1 : 0) }
+        let checkedCount = wc.checkedCommittableCount
         HStack {
             if !model.isLiteMode {
                 Toggle(L("保持锁", "Keep Locks"), isOn: $wc.keepLocks)
@@ -1194,33 +1193,50 @@ private struct FolderTreeRow: View {
             .buttonStyle(.plain)
             .help(checkState == .checked ? L("取消勾选此目录下所有文件", "Uncheck all files in folder") : L("勾选此目录下所有文件", "Check all files in folder"))
 
-            Image(systemName: folder.isCollapsed ? "folder.fill" : "folder.fill")
+            FolderTreeRowLabel(
+                displayPath: folder.displayPath,
+                hasConflict: folder.hasConflict,
+                fileCount: folder.fileCount
+            )
+            .equatable()
+            .contentShape(Rectangle())
+            .onTapGesture { onToggleExpand() }
+        }
+        .padding(.vertical, 1)
+        .help(folder.id)
+    }
+}
+
+private struct FolderTreeRowLabel: View, Equatable {
+    let displayPath: String
+    let hasConflict: Bool
+    let fileCount: Int
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "folder.fill")
                 .foregroundStyle(Color.accentColor.opacity(0.85))
                 .font(.caption)
 
-            Text(folder.displayPath)
+            Text(displayPath)
                 .font(.callout.weight(.medium))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture { onToggleExpand() }
 
-            if folder.hasConflict {
+            if hasConflict {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.caption2)
                     .foregroundStyle(.orange)
                     .help(L("该目录下存在冲突文件", "Folder contains conflicted file(s)"))
             }
 
-            Text("\(folder.fileCount)")
+            Text("\(fileCount)")
                 .font(.caption2).monospacedDigit()
                 .padding(.horizontal, 6).padding(.vertical, 1)
                 .background(Color.secondary.opacity(0.16), in: Capsule())
                 .foregroundStyle(.secondary)
         }
-        .padding(.vertical, 1)
-        .help(folder.id)
     }
 }
 
@@ -1251,6 +1267,27 @@ private struct StatusRow: View {
                 Spacer().frame(width: 16)
             }
 
+            StatusRowDetails(
+                entry: entry,
+                displayName: displayName,
+                showChangelistBadge: showChangelistBadge,
+                language: AppModel.shared.language
+            )
+            .equatable()
+        }
+        .padding(.vertical, 1)
+        .opacity(entry.isIgnoredOnCommit ? 0.72 : 1.0)
+    }
+}
+
+private struct StatusRowDetails: View, Equatable {
+    let entry: StatusEntry
+    let displayName: String?
+    let showChangelistBadge: Bool
+    let language: AppLanguage
+
+    var body: some View {
+        HStack(spacing: 6) {
             StatusBadge(kind: entry.effective, compact: true)
                 .help(entry.effective.label + (entry.props == .modified ? L("（含属性修改）", " (properties modified)") : ""))
 
@@ -1297,7 +1334,5 @@ private struct StatusRow: View {
                 .foregroundStyle(StatusBadge.color(entry.effective))
                 .frame(width: 72, alignment: .trailing)
         }
-        .padding(.vertical, 1)
-        .opacity(entry.isIgnoredOnCommit ? 0.72 : 1.0)
     }
 }

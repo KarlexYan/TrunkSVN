@@ -41,9 +41,12 @@ struct OnboardingGuideView: View {
         }
         .frame(width: 720, height: 560)
         .task {
-            finderEnabled = FinderBridge.extensionStatus().enabled
-            svnVersion = try? await model.client.version()
-            signStatus = await LocalCodeSigner.inspect()
+            async let extTask = Task.detached(priority: .utility) { FinderBridge.extensionStatus().enabled }.value
+            async let verTask = try? await model.client.version()
+            async let signTask = LocalCodeSigner.inspect()
+            finderEnabled = await extTask
+            svnVersion = await verTask
+            signStatus = await signTask
         }
         .onKeyPress(.leftArrow) {
             if step > 0 { withAnimation(.easeInOut(duration: 0.18)) { step -= 1 }; return .handled }
@@ -435,43 +438,57 @@ struct OnboardingGuideView: View {
 
     // Step 5: 高效进阶利器
     private var stepPowerTools: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             GuideStepHero(
                 icon: "sparkles",
                 color: .purple,
-                title: L("补齐 IDE 短板的 4 个高效利器", "4 Time-Saving Tools Beyond Basic IDE Plugins"),
-                subtitle: L("除了常规提交更新，TrunkSVN 还内置了 SVN 团队日常最常用、但命令行或 IDE 很繁琐的实用工具：",
-                            "Beyond basic Update & Commit, TrunkSVN packs four everyday tools that are painful in CLI or IDE plugins:")
+                title: L("补齐 IDE 短板的 6 个高频利器", "6 Everyday Power Tools Beyond Basic IDE Plugins"),
+                subtitle: L("除了常规提交更新，TrunkSVN 还内置了 SVN 团队最常踩坑、但命令行或 IDE 很繁琐的实用能力：",
+                            "Beyond Update & Commit, TrunkSVN packs six high-value tools for real-world SVN teams:")
             )
 
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                featureCard(
+                    icon: "antenna.radiowaves.left.and.right",
+                    color: .orange,
+                    title: L("更新前冲突雷达", "Pre-Update Conflict Radar"),
+                    desc: L("更新前先扫描远程改动、标红预计冲突并预览「本地 vs HEAD」Diff，支持一键「仅拉取安全项」。",
+                            "Scan incoming changes before pulling, preview Local vs. HEAD diffs, and pull safe items only.")
+                )
+                featureCard(
+                    icon: "checkmark.shield.fill",
+                    color: .green,
+                    title: L("提交前防呆安检", "Pre-Commit Guard"),
+                    desc: L("提交前毫秒级拦截冲突标记残留、密钥/私有配置、超大文件与调试语句，支持一键跳过风险项。",
+                            "Catch stray conflict markers, secrets, huge files & debug logs before committing.")
+                )
+                featureCard(
+                    icon: "flame.fill",
+                    color: .pink,
+                    title: L("逐行追溯 + 热力图 (Blame)", "Annotate / Blame + Heatmap"),
+                    desc: L("变更、日志、仓库浏览器（免检出）均可追溯每行原作者，冷暖热力图着色并支持一键回溯 rN-1。",
+                            "Trace every line's author with a recency heatmap and one-click step back to rN-1.")
+                )
+                featureCard(
+                    icon: "tag.fill",
+                    color: .indigo,
+                    title: L("多任务自定义分组", "Multi-Task Changelists"),
+                    desc: L("并行开发多个需求时按任务建分组，一键「仅勾本组」分开提交，100% 互通原生 svn changelist。",
+                            "Split concurrent tasks into collapsible groups with one-click \"Only\" commits, 100% IDEA/CLI compatible.")
+                )
                 featureCard(
                     icon: "shippingbox.fill",
                     color: .blue,
                     title: L("一键导出增量变更包", "Incremental Patch Export"),
-                    desc: L("在「日志」页多选若干提交（或填版本区间）点「导出增量包…」，按原目录结构打包新增/修改文件，附 CHANGELOG.txt 与 .zip，发补丁上线必备。",
-                            "Select revisions in Log → Export Patch Package to export changed files keeping folder structure, plus CHANGELOG.txt and .zip.")
+                    desc: L("在日志多选提交或版本区间，按原目录结构导出修改文件，附 CHANGELOG.txt 与 .zip 上线交付。",
+                            "Export changed files from selected revisions preserving folder layout, CHANGELOG.txt & .zip.")
                 )
                 featureCard(
                     icon: "globe",
                     color: .teal,
-                    title: L("远程仓库浏览器 (⌘B)", "Repo Browser (⌘B)"),
-                    desc: L("免检出直接浏览远程目录、按历史版本号时光机看代码、预览文件、建目录、拉分支/打标签，中文 URL 自动解码清晰可读。",
-                            "Browse remote repos without checking out, inspect any historical revision, preview files, and branch/tag directly.")
-                )
-                featureCard(
-                    icon: "arrow.left.arrow.right.square.fill",
-                    color: .orange,
-                    title: L("跨分支 / 跨版本对比", "Cross-Branch Compare"),
-                    desc: L("在仓库浏览器里点「对比分支/版本…」，一键列出两个分支或版本间的全部差异文件，支持右侧对比并直接导出差异包。",
-                            "Compare any two branches, tags, or revisions side by side and export the diff directly as a patch package.")
-                )
-                featureCard(
-                    icon: "wrench.and.screwdriver.fill",
-                    color: .green,
-                    title: L("右上角「更多 (⋯)」运维箱", "Toolbar \"More (⋯)\" Toolkit"),
-                    desc: L("遇到工作副本卡锁用 Cleanup；服务器换 IP 用 Relocate；并行开发用 Branch / Switch / Merge（支持先 Dry-Run 预演）。",
-                            "Cleanup broken locks, Relocate when server IP changes, or run Branch / Switch / Merge with Dry-Run previews.")
+                    title: L("仓库浏览器 & 跨分支对比", "Repo Browser & Compare"),
+                    desc: L("免检出浏览远程目录、自定义收藏别名、中文 URL 自动解码、跨分支对比并直接导出差异包。",
+                            "Browse remotely with custom aliases & UTF-8 URL decoding, compare branches, and export diffs.")
                 )
             }
         }
