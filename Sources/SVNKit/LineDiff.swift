@@ -125,18 +125,37 @@ public enum LineDiff {
 
     public static func rows(old: String, new: String, ignoreWhitespace: Bool = false) -> [DiffRow] {
         let a = lines(old), b = lines(new)
-        let aCmp = ignoreWhitespace ? a.map(normalizeWhitespace) : a
-        let bCmp = ignoreWhitespace ? b.map(normalizeWhitespace) : b
-        let diff = bCmp.difference(from: aCmp)
-        var removed = Set<Int>(), inserted = Set<Int>()
-        for change in diff {
-            switch change {
-            case .remove(let o, _, _): removed.insert(o)
-            case .insert(let o, _, _): inserted.insert(o)
+        if a.isEmpty && b.isEmpty { return [] }
+        // 单侧为空（新增 / 删除整文件）直接 O(N) 构建，跳过 Myers diff
+        if a.isEmpty {
+            return b.enumerated().map { idx, line in
+                DiffRow(id: idx, kind: .added, leftNumber: nil, left: nil, rightNumber: idx + 1, right: line)
             }
         }
+        if b.isEmpty {
+            return a.enumerated().map { idx, line in
+                DiffRow(id: idx, kind: .removed, leftNumber: idx + 1, left: line, rightNumber: nil, right: nil)
+            }
+        }
+
+        let aCmp = ignoreWhitespace ? a.map(normalizeWhitespace) : a
+        let bCmp = ignoreWhitespace ? b.map(normalizeWhitespace) : b
+
+        // 先线性裁剪首尾完全相同的公共行，仅对真正发生变动的中间区间运行 Myers diff（大文件提速 10x~100x）
+        var prefixLen = 0
+        let minCount = min(aCmp.count, bCmp.count)
+        while prefixLen < minCount && aCmp[prefixLen] == bCmp[prefixLen] {
+            prefixLen += 1
+        }
+        var suffixLen = 0
+        while suffixLen < (minCount - prefixLen)
+            && aCmp[aCmp.count - 1 - suffixLen] == bCmp[bCmp.count - 1 - suffixLen] {
+            suffixLen += 1
+        }
+
         var rows: [DiffRow] = []
         rows.reserveCapacity(max(a.count, b.count))
+
         func add(_ k: DiffRow.Kind, _ li: Int?, _ ri: Int?) {
             var lSpans: [InlineDiffSpan]? = nil
             var rSpans: [InlineDiffSpan]? = nil
@@ -156,22 +175,45 @@ public enum LineDiff {
                 rightSpans: rSpans
             ))
         }
-        var i = 0, j = 0
-        while i < a.count || j < b.count {
-            var rs: [Int] = [], ins: [Int] = []
-            while i < a.count, removed.contains(i) { rs.append(i); i += 1 }
-            while j < b.count, inserted.contains(j) { ins.append(j); j += 1 }
-            if rs.isEmpty && ins.isEmpty {
-                if i < a.count && j < b.count { add(.same, i, j) }
-                else if i < a.count { add(.removed, i, nil) }
-                else if j < b.count { add(.added, nil, j) }
-                i += 1; j += 1
-                continue
+
+        for idx in 0..<prefixLen {
+            add(.same, idx, idx)
+        }
+
+        let aMidEnd = a.count - suffixLen
+        let bMidEnd = b.count - suffixLen
+        if prefixLen < aMidEnd || prefixLen < bMidEnd {
+            let aMid = Array(aCmp[prefixLen..<aMidEnd])
+            let bMid = Array(bCmp[prefixLen..<bMidEnd])
+            let diff = bMid.difference(from: aMid)
+            var removed = Set<Int>(), inserted = Set<Int>()
+            for change in diff {
+                switch change {
+                case .remove(let o, _, _): removed.insert(prefixLen + o)
+                case .insert(let o, _, _): inserted.insert(prefixLen + o)
+                }
             }
-            let paired = min(rs.count, ins.count)
-            for k in 0..<paired { add(.changed, rs[k], ins[k]) }
-            for k in paired..<rs.count { add(.removed, rs[k], nil) }
-            for k in paired..<ins.count { add(.added, nil, ins[k]) }
+            var i = prefixLen, j = prefixLen
+            while i < aMidEnd || j < bMidEnd {
+                var rs: [Int] = [], ins: [Int] = []
+                while i < aMidEnd, removed.contains(i) { rs.append(i); i += 1 }
+                while j < bMidEnd, inserted.contains(j) { ins.append(j); j += 1 }
+                if rs.isEmpty && ins.isEmpty {
+                    if i < aMidEnd && j < bMidEnd { add(.same, i, j) }
+                    else if i < aMidEnd { add(.removed, i, nil) }
+                    else if j < bMidEnd { add(.added, nil, j) }
+                    i += 1; j += 1
+                    continue
+                }
+                let paired = min(rs.count, ins.count)
+                for k in 0..<paired { add(.changed, rs[k], ins[k]) }
+                for k in paired..<rs.count { add(.removed, rs[k], nil) }
+                for k in paired..<ins.count { add(.added, nil, ins[k]) }
+            }
+        }
+
+        for k in 0..<suffixLen {
+            add(.same, aMidEnd + k, bMidEnd + k)
         }
         return rows
     }

@@ -16,8 +16,22 @@ enum DiffRequest: Hashable, Sendable {
     case incomingPreview(entry: StatusEntry, remoteURL: String, compareWithLocal: Bool)
 }
 
-enum DiffDisplayItem: Identifiable, Sendable {
-    case row(DiffRow)
+/// 预渲染的 Diff 行：在后台线程完成 Tab 展开与词级 AttributedString 构建，主线程滚动/切换 0 分配
+struct RenderedDiffRow: Identifiable, Hashable, Sendable {
+    var id: Int
+    var kind: DiffRow.Kind
+    var leftNumber: Int?
+    var rightNumber: Int?
+    var leftHasContent: Bool
+    var rightHasContent: Bool
+    var leftPlain: String
+    var rightPlain: String
+    var leftAttr: AttributedString?
+    var rightAttr: AttributedString?
+}
+
+enum DiffDisplayItem: Identifiable, Hashable, Sendable {
+    case row(RenderedDiffRow)
     case fold(start: Int, count: Int)
     var id: Int {
         switch self {
@@ -45,10 +59,10 @@ struct DiffContent: Sendable {
 }
 
 /// 线程安全轻量 LRU 缓存：同一工作副本内切换文件对比时零延迟瞬时命中，避免重复 fork `svn cat`
-private final class DiffCache: @unchecked Sendable {
+final class DiffCache: @unchecked Sendable {
     static let shared = DiffCache()
 
-    struct Key: Hashable {
+    struct Key: Hashable, Sendable {
         var request: DiffRequest
         var language: AppLanguage
         var ignoreWhitespace: Bool
@@ -60,7 +74,27 @@ private final class DiffCache: @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [Key: DiffContent] = [:]
     private var order: [Key] = []
-    private let capacity = 48
+    private let capacity = 64
+
+    /// 后台低优先级预热若干本地文件的 Diff 缓存，用户逐个点选文件时 0ms 秒开
+    nonisolated func prewarm(entries: [StatusEntry], client: SVNClient, language: AppLanguage, ignoreWhitespace: Bool, token: Int, limit: Int = 5) {
+        let targets = entries
+            .filter { !$0.isDirectory && ($0.item == .modified || $0.item == .conflicted || $0.item == .deleted || $0.item == .added || $0.item == .replaced) }
+            .prefix(limit)
+        let list = Array(targets)
+        guard !list.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for e in list {
+                if Task.isCancelled { return }
+                let req = DiffRequest.working(e)
+                let key = DiffCache.shared.makeKey(request: req, language: language, ignoreWhitespace: ignoreWhitespace, token: token)
+                if DiffCache.shared.get(key) != nil { continue }
+                if let built = try? await DiffLoader.load(req, client: client, ignoreWhitespace: ignoreWhitespace) {
+                    DiffCache.shared.set(built, for: key)
+                }
+            }
+        }
+    }
 
     func makeKey(request: DiffRequest, language: AppLanguage, ignoreWhitespace: Bool, token: Int) -> Key {
         switch request {
@@ -244,13 +278,16 @@ enum DiffLoader {
         let stats = LineDiff.stats(rows)
         var starts: [Int] = []
         var maxCols = 0
+        var rendered: [RenderedDiffRow] = []
+        rendered.reserveCapacity(rows.count)
         for (i, r) in rows.enumerated() {
             if r.kind != .same && (i == 0 || rows[i - 1].kind == .same) { starts.append(i) }
             if let lt = r.left { maxCols = max(maxCols, visualColumnCount(lt)) }
             if let rt = r.right { maxCols = max(maxCols, visualColumnCount(rt)) }
+            rendered.append(preRender(r))
         }
-        let allItems = rows.map { DiffDisplayItem.row($0) }
-        let changeOnly = buildChangeOnlyItems(from: rows)
+        let allItems = rendered.map { DiffDisplayItem.row($0) }
+        let changeOnly = buildChangeOnlyItems(from: rendered)
         let maxN = max(rows.last?.leftNumber ?? 0, rows.last?.rightNumber ?? 0, rows.count)
         let numWidth = CGFloat(String(maxN).count) * 7.5 + 12
         let maxPixelW = CGFloat(maxCols) * 7.35 + 24
@@ -271,6 +308,39 @@ enum DiffLoader {
         )
     }
 
+    nonisolated private static func preRender(_ r: DiffRow) -> RenderedDiffRow {
+        let lp = r.left.map { $0.isEmpty ? " " : $0.replacingOccurrences(of: "\t", with: "    ") } ?? " "
+        let rp = r.right.map { $0.isEmpty ? " " : $0.replacingOccurrences(of: "\t", with: "    ") } ?? " "
+        let la = buildAttributed(spans: r.leftSpans, isLeft: true)
+        let ra = buildAttributed(spans: r.rightSpans, isLeft: false)
+        return RenderedDiffRow(
+            id: r.id,
+            kind: r.kind,
+            leftNumber: r.leftNumber,
+            rightNumber: r.rightNumber,
+            leftHasContent: r.left != nil,
+            rightHasContent: r.right != nil,
+            leftPlain: lp,
+            rightPlain: rp,
+            leftAttr: la,
+            rightAttr: ra
+        )
+    }
+
+    nonisolated private static func buildAttributed(spans: [InlineDiffSpan]?, isLeft: Bool) -> AttributedString? {
+        guard let spans, !spans.isEmpty else { return nil }
+        var attr = AttributedString()
+        let hlColor: Color = isLeft ? Color.red.opacity(0.34) : Color.green.opacity(0.34)
+        for span in spans {
+            var part = AttributedString(span.text)
+            if span.isHighlighted {
+                part.backgroundColor = hlColor
+            }
+            attr.append(part)
+        }
+        return attr
+    }
+
     nonisolated private static func visualColumnCount(_ s: String) -> Int {
         var cols = 0
         for ch in s {
@@ -281,7 +351,7 @@ enum DiffLoader {
         return cols
     }
 
-    nonisolated private static func buildChangeOnlyItems(from rows: [DiffRow]) -> [DiffDisplayItem] {
+    nonisolated private static func buildChangeOnlyItems(from rows: [RenderedDiffRow]) -> [DiffDisplayItem] {
         guard !rows.isEmpty else { return [] }
         let ctx = 3
         var keep = [Bool](repeating: false, count: rows.count)
@@ -477,8 +547,16 @@ struct DiffRowsView: View {
                             ForEach(items) { item in
                                 switch item {
                                 case .row(let r):
-                                    rowView(r, xOffset: clampedX, visibleCodeWidth: visibleCodeWidth)
-                                        .id(r.id)
+                                    DiffRowCell(
+                                        row: r,
+                                        isCursor: r.id == cursor,
+                                        numberWidth: numberWidth,
+                                        wrapLines: wrapLines,
+                                        xOffset: clampedX,
+                                        visibleCodeWidth: visibleCodeWidth
+                                    )
+                                    .equatable()
+                                    .id(r.id)
                                 case .fold(_, let n):
                                     Text(L("⋯ \(n) 行相同 ⋯", "⋯ \(n) unchanged lines ⋯"))
                                         .font(.caption).foregroundStyle(.secondary)
@@ -534,44 +612,47 @@ struct DiffRowsView: View {
             .onChange(of: wrapLines) { _, wrapped in if wrapped { hOffset = 0 } }
         }
     }
+}
 
-    private func rowView(_ r: DiffRow, xOffset: CGFloat, visibleCodeWidth: CGFloat) -> some View {
+private struct DiffRowCell: View, Equatable {
+    let row: RenderedDiffRow
+    let isCursor: Bool
+    let numberWidth: CGFloat
+    let wrapLines: Bool
+    let xOffset: CGFloat
+    let visibleCodeWidth: CGFloat
+
+    var body: some View {
         HStack(alignment: .top, spacing: 0) {
             side(
-                number: r.leftNumber,
-                text: r.left,
-                spans: r.leftSpans,
-                isLeft: true,
-                rowColor: leftColor(r.kind),
-                marker: r.cursorMarker(cursor),
-                xOffset: xOffset,
-                visibleCodeWidth: visibleCodeWidth
+                number: row.leftNumber,
+                hasContent: row.leftHasContent,
+                plain: row.leftPlain,
+                attr: row.leftAttr,
+                rowColor: leftColor(row.kind),
+                marker: isCursor
             )
             Divider()
             side(
-                number: r.rightNumber,
-                text: r.right,
-                spans: r.rightSpans,
-                isLeft: false,
-                rowColor: rightColor(r.kind),
-                marker: false,
-                xOffset: xOffset,
-                visibleCodeWidth: visibleCodeWidth
+                number: row.rightNumber,
+                hasContent: row.rightHasContent,
+                plain: row.rightPlain,
+                attr: row.rightAttr,
+                rowColor: rightColor(row.kind),
+                marker: false
             )
         }
     }
 
     private func side(
         number: Int?,
-        text: String?,
-        spans: [InlineDiffSpan]?,
-        isLeft: Bool,
+        hasContent: Bool,
+        plain: String,
+        attr: AttributedString?,
         rowColor: Color,
-        marker: Bool,
-        xOffset: CGFloat,
-        visibleCodeWidth: CGFloat
+        marker: Bool
     ) -> some View {
-        let bg = text == nil ? Color.secondary.opacity(0.06) : rowColor
+        let bg = !hasContent ? Color.secondary.opacity(0.06) : rowColor
         return HStack(alignment: .top, spacing: 0) {
             // 行号栏永久固定在左侧，横向滚动代码时行号不会移出视野
             Text(number.map(String.init) ?? "")
@@ -583,11 +664,11 @@ struct DiffRowsView: View {
                 }
 
             if wrapLines {
-                codeText(text: text, spans: spans, isLeft: isLeft)
+                renderedText(plain: plain, attr: attr)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 ZStack(alignment: .leading) {
-                    codeText(text: text, spans: spans, isLeft: isLeft)
+                    renderedText(plain: plain, attr: attr)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .offset(x: -xOffset)
@@ -602,20 +683,8 @@ struct DiffRowsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func codeText(text: String?, spans: [InlineDiffSpan]?, isLeft: Bool) -> Text {
-        if let spans, !spans.isEmpty {
-            var attr = AttributedString()
-            let hlColor: Color = isLeft ? Color.red.opacity(0.34) : Color.green.opacity(0.34)
-            for span in spans {
-                var part = AttributedString(span.text)
-                if span.isHighlighted {
-                    part.backgroundColor = hlColor
-                }
-                attr.append(part)
-            }
-            return Text(attr)
-        }
-        let plain = text.map { $0.isEmpty ? " " : $0.replacingOccurrences(of: "\t", with: "    ") } ?? " "
+    private func renderedText(plain: String, attr: AttributedString?) -> Text {
+        if let attr { return Text(attr) }
         return Text(plain)
     }
 
@@ -675,7 +744,8 @@ private struct HorizontalScrollWheelMonitor: NSViewRepresentable {
                 let dx = event.hasPreciseScrollingDeltas ? event.scrollingDeltaX : event.scrollingDeltaX * 14
                 let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 14
                 if abs(dx) > abs(dy) && abs(dx) > 0.1 {
-                    DispatchQueue.main.async { self.onHorizontalDelta(dx) }
+                    // NSEvent 本地监听器天然在主线程回调，同步更新实现 120Hz 丝滑跟手无积压
+                    self.onHorizontalDelta(dx)
                     return nil
                 }
                 return event
@@ -691,8 +761,4 @@ private struct HorizontalScrollWheelMonitor: NSViewRepresentable {
 
         deinit { detach() }
     }
-}
-
-private extension DiffRow {
-    func cursorMarker(_ c: Int) -> Bool { id == c }
 }

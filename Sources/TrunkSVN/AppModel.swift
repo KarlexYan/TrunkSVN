@@ -109,7 +109,12 @@ final class AppModel {
     }
     /// 用户偏好的外部编辑器 .app 路径（空字符串表示使用系统默认应用）
     var preferredEditorPath: String { didSet { defaults.set(preferredEditorPath, forKey: "preferredEditorPath") } }
-    var showUnversioned: Bool { didSet { defaults.set(showUnversioned, forKey: "showUnversioned") } }
+    var showUnversioned: Bool {
+        didSet {
+            defaults.set(showUnversioned, forKey: "showUnversioned")
+            for m in wcModels.values { m.rebuildDerived() }
+        }
+    }
     /// 后台静默检查远程更新间隔（分钟），0 表示关闭
     var monitorIntervalMinutes: Int { didSet { defaults.set(monitorIntervalMinutes, forKey: "monitorIntervalMinutes") } }
     var notifyOnRemoteChanges: Bool { didSet { defaults.set(notifyOnRemoteChanges, forKey: "notifyOnRemoteChanges") } }
@@ -154,6 +159,15 @@ final class AppModel {
     var refreshToken = 0
     /// 点击侧边栏蓝色 ↓N 徽章或右键触发冲突雷达时，待打开的工作副本 ID
     var pendingConflictRadarWCID: UUID?
+    /// 持久化工作副本模型缓存：切换侧边栏工作副本或往返仓库浏览器时 0ms 瞬切并保留选中/勾选/草稿
+    @ObservationIgnored private var wcModels: [UUID: WorkingCopyModel] = [:]
+
+    func workingCopyModel(for ref: WorkingCopyRef) -> WorkingCopyModel {
+        if let existing = wcModels[ref.id] { return existing }
+        let created = WorkingCopyModel(ref: ref)
+        wcModels[ref.id] = created
+        return created
+    }
 
     private init() {
         language = L10n.language
@@ -223,6 +237,7 @@ final class AppModel {
 
     func removeWorkingCopy(_ id: UUID) {
         workingCopies.removeAll { $0.id == id }
+        wcModels.removeValue(forKey: id)
         if selection == .workingCopy(id) { selection = workingCopies.first.map { .workingCopy($0.id) } }
     }
 

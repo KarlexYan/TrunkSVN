@@ -42,6 +42,13 @@ final class FinderBridge {
     var openLogHandler: ((LogTarget) -> Void)?
     var openCheckoutHandler: (() -> Void)?
 
+    private struct PerRootBadges: Sendable {
+        var root: String
+        var exact: [String: String]
+        var ignored: [String]
+        var unversionedDirs: [String]
+    }
+
     private final class JSONBox: @unchecked Sendable {
         private let lock = NSLock()
         private var data = Data("{\"roots\":[],\"exact\":{},\"ignored\":[],\"unversionedDirs\":[],\"language\":\"zh-Hans\",\"revision\":0}".utf8)
@@ -50,16 +57,20 @@ final class FinderBridge {
     }
 
     private var listener: NWListener?
-    private var snapshot = FinderStatusSnapshot(roots: [], exact: [:], ignored: [], unversionedDirs: [], language: "zh-Hans", revision: 0)
+    private var snapshotRevision = 0
     private let jsonBox = JSONBox()
-    private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var perRootCache: [String: PerRootBadges] = [:]
+    @ObservationIgnored private var pendingTargets: Set<String> = []
+    @ObservationIgnored private var pendingFullRefresh = false
+    @ObservationIgnored private var lastBroadcastSignature = Data()
 
     private init() {}
 
     func start() {
         registerEmbeddedExtensionIfNeeded()
         startServerIfNeeded()
-        scheduleRefresh()
+        scheduleRefresh(delayMs: 250)
     }
 
     /// 首次运行时自动向系统 pluginkit 注册内置的 Finder Sync 扩展，确保「系统设置 → 扩展」中立即可见
@@ -96,8 +107,13 @@ final class FinderBridge {
         return use.terminationStatus == 0
     }
 
-    /// 工作副本状态或语言变更时调用：异步重算角标映射并通知 Finder 扩展刷新
-    func scheduleRefresh(delayMs: Int = 120) {
+    /// 工作副本状态或语言变更时调用：防抖并在后台线程池异步重算角标映射（支持仅刷新单个变化的工作副本，不阻塞主线程）
+    func scheduleRefresh(for wcRoot: String? = nil, delayMs: Int = 350) {
+        if let wcRoot {
+            pendingTargets.insert(Self.normalize(wcRoot))
+        } else {
+            pendingFullRefresh = true
+        }
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             if delayMs > 0 {
@@ -110,7 +126,7 @@ final class FinderBridge {
 
     private func rebuildSnapshot() async {
         let model = AppModel.shared
-        let copies = model.workingCopies
+        let normalizedRoots = model.workingCopies.map { Self.normalize($0.path) }
         let lang: String = {
             switch L10n.resolved {
             case .zhHans: return "zh-Hans"
@@ -118,116 +134,184 @@ final class FinderBridge {
             case .en: return "en"
             }
         }()
-
         let cfg = SVNConfig(svnPath: model.svnPath, trustServerCert: model.trustServerCert, allowLegacyTLS: model.allowLegacyTLS)
-        let client = SVNClient(config: cfg, auth: .keychainOnly)
 
-        var roots: [String] = []
-        var exact: [String: String] = [:]
-        var ignored: [String] = []
-        var unversionedDirs: [String] = []
+        let fullRefresh = pendingFullRefresh
+        let dirtySet = pendingTargets
+        pendingFullRefresh = false
+        pendingTargets.removeAll()
 
-        for ref in copies {
-            if Task.isCancelled { return }
-            let root = Self.normalize(ref.path)
-            roots.append(root)
-            exact[root] = "normal"
+        let currentCache = perRootCache
+        let rootsToScan: [String] = fullRefresh
+            ? normalizedRoots
+            : normalizedRoots.filter { dirtySet.contains($0) || currentCache[$0] == nil }
+        let nextRev = snapshotRevision + 1
 
-            guard let entries = try? await client.status(root, showUpdates: false, noIgnore: true, authURL: nil) else {
-                continue
+        struct BuildOutput: Sendable {
+            var updatedCache: [String: PerRootBadges]
+            var signature: Data
+            var payload: Data
+        }
+
+        // 全程在后台低优先级线程池并发执行 svn status、父目录传播计算与 JSON 编码，彻底释放主线程
+        let output: BuildOutput? = await Task.detached(priority: .utility) {
+            let client = SVNClient(config: cfg, auth: .keychainOnly)
+            var mergedCache: [String: PerRootBadges] = [:]
+            let validSet = Set(normalizedRoots)
+            for (k, v) in currentCache where validSet.contains(k) {
+                mergedCache[k] = v
             }
 
-            // 优先级：conflicted(4) > modified/deleted/missing/replaced(3) > added(2) > normal(1)
-            func priority(_ badge: String) -> Int {
-                switch badge {
-                case "conflicted": return 4
-                case "modified", "deleted": return 3
-                case "added": return 2
-                default: return 1
-                }
-            }
-
-            func propagateToAncestors(of path: String, badge: String) {
-                var cur = (path as NSString).deletingLastPathComponent
-                while cur.count >= root.count {
-                    let prev = exact[cur] ?? "normal"
-                    if priority(badge) > priority(prev) {
-                        exact[cur] = badge
+            if !rootsToScan.isEmpty {
+                let scanned: [PerRootBadges] = await withTaskGroup(of: PerRootBadges?.self) { group in
+                    for root in rootsToScan {
+                        group.addTask {
+                            if Task.isCancelled { return nil }
+                            return await Self.scanRoot(root, client: client)
+                        }
                     }
-                    if cur == root { break }
-                    let parent = (cur as NSString).deletingLastPathComponent
-                    if parent == cur { break }
-                    cur = parent
+                    var list: [PerRootBadges] = []
+                    for await item in group {
+                        if let item { list.append(item) }
+                    }
+                    return list
+                }
+                if Task.isCancelled { return nil }
+                for item in scanned {
+                    mergedCache[item.root] = item
                 }
             }
 
-            for e in entries {
-                let p = Self.normalize(e.path)
-                if e.item == .ignored {
-                    ignored.append(p)
-                    continue
-                }
-                if e.item == .unversioned {
-                    exact[p] = "unversioned"
-                    if e.isDirectory { unversionedDirs.append(p) }
-                    continue
-                }
-                if e.isConflicted {
-                    exact[p] = "conflicted"
-                    propagateToAncestors(of: p, badge: "conflicted")
+            var exact: [String: String] = [:]
+            var ignored: [String] = []
+            var unversionedDirs: [String] = []
+            for root in normalizedRoots {
+                if let r = mergedCache[root] {
+                    exact.merge(r.exact) { _, new in new }
+                    ignored.append(contentsOf: r.ignored)
+                    unversionedDirs.append(contentsOf: r.unversionedDirs)
                 } else {
-                    switch e.effective {
-                    case .modified, .replaced, .missing, .obstructed, .incomplete:
-                        exact[p] = "modified"
-                        // ignore-on-commit 的本地配置改动不再把父目录整棵标红，避免项目文件夹常年挂红叹号
-                        if !e.isIgnoredOnCommit {
-                            propagateToAncestors(of: p, badge: "modified")
-                        }
-                    case .deleted:
-                        exact[p] = "deleted"
-                        if !e.isIgnoredOnCommit {
-                            propagateToAncestors(of: p, badge: "modified")
-                        }
-                    case .added:
-                        exact[p] = "added"
-                        if !e.isIgnoredOnCommit {
-                            propagateToAncestors(of: p, badge: "added")
-                        }
-                    case .normal, .none, .external, .merged:
-                        if e.lockToken {
-                            exact[p] = "locked"
-                        } else if exact[p] == nil {
-                            exact[p] = "normal"
-                        }
-                    case .conflicted:
-                        exact[p] = "conflicted"
-                        propagateToAncestors(of: p, badge: "conflicted")
-                    case .unversioned, .ignored:
-                        break
-                    }
+                    exact[root] = "normal"
                 }
             }
-        }
 
-        snapshot = FinderStatusSnapshot(
-            roots: roots,
-            exact: exact,
-            ignored: ignored,
-            unversionedDirs: unversionedDirs,
-            language: lang,
-            revision: snapshot.revision + 1
-        )
-        if let data = try? JSONEncoder().encode(snapshot) {
-            jsonBox.set(data)
-        }
+            let sigSnap = FinderStatusSnapshot(
+                roots: normalizedRoots,
+                exact: exact,
+                ignored: ignored,
+                unversionedDirs: unversionedDirs,
+                language: lang,
+                revision: 0
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let sigData = (try? encoder.encode(sigSnap)) ?? Data()
+
+            var finalSnap = sigSnap
+            finalSnap.revision = nextRev
+            let payloadData = (try? JSONEncoder().encode(finalSnap)) ?? Data()
+            return BuildOutput(updatedCache: mergedCache, signature: sigData, payload: payloadData)
+        }.value
+
+        if Task.isCancelled { return }
+        guard let output else { return }
+
+        perRootCache = output.updatedCache
+        guard output.signature != lastBroadcastSignature else { return }
+        lastBroadcastSignature = output.signature
+        snapshotRevision = nextRev
+        jsonBox.set(output.payload)
 
         // 广播状态变更通知给 Finder Sync 扩展立即刷新角标
         DistributedNotificationCenter.default().postNotificationName(
             Self.statusChangedNotification,
-            object: String(snapshot.revision),
+            object: String(snapshotRevision),
             userInfo: nil,
             deliverImmediately: true
         )
+    }
+
+    nonisolated private static func scanRoot(_ root: String, client: SVNClient) async -> PerRootBadges {
+        var exact: [String: String] = [root: "normal"]
+        var ignored: [String] = []
+        var unversionedDirs: [String] = []
+
+        guard let entries = try? await client.status(root, showUpdates: false, noIgnore: true, authURL: nil) else {
+            return PerRootBadges(root: root, exact: exact, ignored: ignored, unversionedDirs: unversionedDirs)
+        }
+
+        // 优先级：conflicted(4) > modified/deleted/missing/replaced(3) > added(2) > normal(1)
+        func priority(_ badge: String) -> Int {
+            switch badge {
+            case "conflicted": return 4
+            case "modified", "deleted": return 3
+            case "added": return 2
+            default: return 1
+            }
+        }
+
+        func propagateToAncestors(of path: String, badge: String) {
+            var cur = (path as NSString).deletingLastPathComponent
+            while cur.count >= root.count {
+                let prev = exact[cur] ?? "normal"
+                if priority(badge) > priority(prev) {
+                    exact[cur] = badge
+                }
+                if cur == root { break }
+                let parent = (cur as NSString).deletingLastPathComponent
+                if parent == cur { break }
+                cur = parent
+            }
+        }
+
+        for e in entries {
+            let p = Self.normalize(e.path)
+            if e.item == .ignored {
+                ignored.append(p)
+                continue
+            }
+            if e.item == .unversioned {
+                exact[p] = "unversioned"
+                if e.isDirectory { unversionedDirs.append(p) }
+                continue
+            }
+            if e.isConflicted {
+                exact[p] = "conflicted"
+                propagateToAncestors(of: p, badge: "conflicted")
+            } else {
+                switch e.effective {
+                case .modified, .replaced, .missing, .obstructed, .incomplete:
+                    exact[p] = "modified"
+                    // ignore-on-commit 的本地配置改动不再把父目录整棵标红，避免项目文件夹常年挂红叹号
+                    if !e.isIgnoredOnCommit {
+                        propagateToAncestors(of: p, badge: "modified")
+                    }
+                case .deleted:
+                    exact[p] = "deleted"
+                    if !e.isIgnoredOnCommit {
+                        propagateToAncestors(of: p, badge: "modified")
+                    }
+                case .added:
+                    exact[p] = "added"
+                    if !e.isIgnoredOnCommit {
+                        propagateToAncestors(of: p, badge: "added")
+                    }
+                case .normal, .none, .external, .merged:
+                    if e.lockToken {
+                        exact[p] = "locked"
+                    } else if exact[p] == nil {
+                        exact[p] = "normal"
+                    }
+                case .conflicted:
+                    exact[p] = "conflicted"
+                    propagateToAncestors(of: p, badge: "conflicted")
+                case .unversioned, .ignored:
+                    break
+                }
+            }
+        }
+
+        return PerRootBadges(root: root, exact: exact, ignored: ignored, unversionedDirs: unversionedDirs)
     }
 
     // MARK: - 处理来自 Finder 扩展的 URL Scheme 动作（trunksvn://action?cmd=...&path=...）
@@ -394,7 +478,7 @@ final class FinderBridge {
         jsonBox.get()
     }
 
-    static func normalize(_ p: String) -> String {
+    nonisolated static func normalize(_ p: String) -> String {
         var s = (p as NSString).standardizingPath
         while s.count > 1 && s.hasSuffix("/") { s.removeLast() }
         return s

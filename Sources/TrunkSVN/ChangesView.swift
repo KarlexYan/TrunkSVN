@@ -19,13 +19,6 @@ struct ChangesView: View {
     private static let defaultGroupKey = "__default__"
     private static let ignoredGroupKey = "__ignored__"
 
-    private struct ChangelistGroup: Identifiable {
-        let name: String
-        let entries: [StatusEntry]
-        var id: String { name }
-        var groupKey: String { "cl:\(name)" }
-    }
-
     private struct ScopedTreeItem: Identifiable {
         let groupKey: String
         let item: ChangeTreeItem
@@ -37,37 +30,11 @@ struct ChangesView: View {
         }
     }
 
-    private var regularEntries: [StatusEntry] {
-        wc.visibleEntries.filter { !$0.isIgnoredOnCommit }
-    }
-
-    private var defaultEntries: [StatusEntry] {
-        wc.visibleEntries.filter { $0.changelist == nil }
-    }
-
-    private var customChangelistGroups: [ChangelistGroup] {
-        var grouped: [String: [StatusEntry]] = [:]
-        for e in wc.visibleEntries {
-            guard let cl = e.changelist, !cl.isEmpty, !e.isIgnoredOnCommit else { continue }
-            grouped[cl, default: []].append(e)
-        }
-        return grouped.keys
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-            .map { ChangelistGroup(name: $0, entries: grouped[$0] ?? []) }
-    }
-
-    /// 当前工作副本中已存在的所有自定义分组名（不受过滤框隐藏影响，用于右键菜单移入）
-    private var allCustomChangelistNames: [String] {
-        let names = Set(wc.entries.compactMap { e -> String? in
-            guard let cl = e.changelist, !cl.isEmpty, !e.isIgnoredOnCommit else { return nil }
-            return cl
-        })
-        return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
-
-    private var ignoredOnCommitEntries: [StatusEntry] {
-        wc.visibleEntries.filter(\.isIgnoredOnCommit)
-    }
+    private var regularEntries: [StatusEntry] { wc.regularEntries }
+    private var defaultEntries: [StatusEntry] { wc.defaultEntries }
+    private var customChangelistGroups: [WCChangelistGroup] { wc.customChangelistGroups }
+    private var allCustomChangelistNames: [String] { wc.allCustomChangelistNames }
+    private var ignoredOnCommitEntries: [StatusEntry] { wc.ignoredOnCommitEntries }
 
     var body: some View {
         HSplitView {
@@ -381,7 +348,7 @@ struct ChangesView: View {
             } primaryAction: { paths in
                 // 使用 macOS List 原生双击 primaryAction，避免行内 .onTapGesture(count: 2) 造成单击 300–500ms 延迟
                 if paths.count == 1, let p = paths.first,
-                   let e = wc.entries.first(where: { $0.path == p }), e.isConflicted {
+                   let e = wc.entry(for: p), e.isConflicted {
                     conflictEntry = e
                 }
             }
@@ -447,17 +414,16 @@ struct ChangesView: View {
 
     @ViewBuilder
     private func entryRow(_ entry: StatusEntry, displayName: String? = nil, indentLevel: Int = 0) -> some View {
+        let isChecked = wc.checked.contains(entry.path)
         StatusRow(
             entry: entry,
             displayName: displayName,
             indentLevel: indentLevel,
             showChangelistBadge: false,
-            isChecked: Binding(
-                get: { wc.checked.contains(entry.path) },
-                set: { on in
-                    if on { wc.checked.insert(entry.path) } else { wc.checked.remove(entry.path) }
-                }
-            )
+            isChecked: isChecked,
+            onToggleCheck: {
+                if isChecked { wc.checked.remove(entry.path) } else { wc.checked.insert(entry.path) }
+            }
         )
         .tag(entry.path)
     }
@@ -574,7 +540,7 @@ struct ChangesView: View {
     @ViewBuilder
     private func contextMenu(for paths: Set<String>) -> some View {
         let targets = resolvedContextTargets(for: paths)
-        let clickedEntry = paths.count == 1 ? wc.entries.first(where: { $0.path == paths.first }) : nil
+        let clickedEntry = paths.count == 1 ? paths.first.flatMap { wc.entry(for: $0) } : nil
         if !targets.isEmpty {
             let first = clickedEntry ?? targets[0]
             if first.isConflicted {
@@ -882,14 +848,34 @@ struct ChangesView: View {
 
 private struct WorkingCopyDiffPane: View {
     let wc: WorkingCopyModel
+    @Environment(AppModel.self) private var model
 
     private var activeEntry: StatusEntry? {
         guard wc.selection.count == 1, let path = wc.selection.first, !path.hasPrefix("dir:") else { return nil }
-        return wc.entries.first { $0.path == path }
+        return wc.entry(for: path)
     }
 
     var body: some View {
-        DiffView(request: activeEntry.map { .working($0) })
+        let current = activeEntry
+        DiffView(request: current.map { .working($0) })
+            .onChange(of: current?.path) { _, selectedPath in
+                guard let selectedPath,
+                      let idx = wc.regularEntries.firstIndex(where: { $0.path == selectedPath }) else { return }
+                let lo = max(0, idx - 1)
+                let hi = min(wc.regularEntries.count - 1, idx + 2)
+                if lo <= hi {
+                    let neighbors = Array(wc.regularEntries[lo...hi]).filter { $0.path != selectedPath }
+                    let ignoreWS = UserDefaults.standard.bool(forKey: "diffIgnoreWhitespace")
+                    DiffCache.shared.prewarm(
+                        entries: neighbors,
+                        client: model.client,
+                        language: model.language,
+                        ignoreWhitespace: ignoreWS,
+                        token: model.refreshToken,
+                        limit: 3
+                    )
+                }
+            }
     }
 }
 
@@ -904,8 +890,6 @@ private struct WorkingCopyCommitBox: View {
     private let quickPrefixes = ["feat:", "fix:", "refactor:", "docs:", "chore:"]
 
     var body: some View {
-        let picked = wc.entries.filter { wc.checked.contains($0.path) && $0.effective != .normal }
-        let checkedCount = picked.count
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(L("提交说明", "Commit Message")).font(.caption).foregroundStyle(.secondary)
@@ -932,32 +916,21 @@ private struct WorkingCopyCommitBox: View {
                 }
             }
 
-            TextEditor(text: $wc.message)
-                .font(.system(size: 12.5))
-                .scrollContentBackground(.hidden)
-                .padding(4)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+            // 独立子视图隔离 wc.message 观察范围：打字时绝不重扫 wc.entries / checked 列表
+            CommitMessageTextArea(wc: wc)
 
-            HStack {
-                Toggle(L("保持锁", "Keep Locks"), isOn: $wc.keepLocks)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                Spacer()
-                if scanningGuard {
-                    ProgressView().controlSize(.mini)
-                }
-                Text(L("已勾选 \(checkedCount) 项", "\(checkedCount) checked")).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                Button(L("提交", "Commit")) {
+            CommitActionFooter(
+                wc: wc,
+                scanningGuard: scanningGuard,
+                isBusy: ops.isBusy,
+                onCommit: { picked in
                     Task { await triggerCommitWithGuard(picked: picked) }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(checkedCount == 0 || ops.isBusy || scanningGuard)
-                .keyboardShortcut(.return, modifiers: .command)
-            }
+            )
         }
         .padding(10)
         .sheet(isPresented: $showGuardSheet) {
+            let checkedCount = wc.entries.reduce(0) { $0 + ((wc.checked.contains($1.path) && $1.effective != .normal) ? 1 : 0) }
             PreCommitGuardSheet(
                 issues: guardIssues,
                 totalCheckedCount: checkedCount,
@@ -1012,6 +985,47 @@ private struct WorkingCopyCommitBox: View {
         } else {
             guardIssues = found
             showGuardSheet = true
+        }
+    }
+}
+
+private struct CommitMessageTextArea: View {
+    @Bindable var wc: WorkingCopyModel
+
+    var body: some View {
+        TextEditor(text: $wc.message)
+            .font(.system(size: 12.5))
+            .scrollContentBackground(.hidden)
+            .padding(4)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+    }
+}
+
+private struct CommitActionFooter: View {
+    @Bindable var wc: WorkingCopyModel
+    let scanningGuard: Bool
+    let isBusy: Bool
+    let onCommit: ([StatusEntry]) -> Void
+
+    var body: some View {
+        let checkedCount = wc.entries.reduce(0) { $0 + ((wc.checked.contains($1.path) && $1.effective != .normal) ? 1 : 0) }
+        HStack {
+            Toggle(L("保持锁", "Keep Locks"), isOn: $wc.keepLocks)
+                .toggleStyle(.checkbox)
+                .font(.caption)
+            Spacer()
+            if scanningGuard {
+                ProgressView().controlSize(.mini)
+            }
+            Text(L("已勾选 \(checkedCount) 项", "\(checkedCount) checked")).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            Button(L("提交", "Commit")) {
+                let picked = wc.entries.filter { wc.checked.contains($0.path) && $0.effective != .normal }
+                onCommit(picked)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(checkedCount == 0 || isBusy || scanningGuard)
+            .keyboardShortcut(.return, modifiers: .command)
         }
     }
 }
@@ -1176,7 +1190,8 @@ private struct StatusRow: View {
     var displayName: String? = nil
     var indentLevel: Int = 0
     var showChangelistBadge: Bool = true
-    @Binding var isChecked: Bool
+    let isChecked: Bool
+    let onToggleCheck: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
@@ -1185,7 +1200,14 @@ private struct StatusRow: View {
             }
 
             if entry.effective != .normal {
-                Toggle("", isOn: $isChecked).labelsHidden().toggleStyle(.checkbox)
+                Button(action: onToggleCheck) {
+                    Image(systemName: isChecked ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(isChecked ? Color.accentColor : Color.secondary.opacity(0.75))
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             } else {
                 Spacer().frame(width: 16)
             }

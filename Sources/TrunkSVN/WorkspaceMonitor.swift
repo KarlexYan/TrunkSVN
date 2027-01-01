@@ -61,13 +61,21 @@ final class WorkspaceMonitor {
         let conflicts = entries.filter(\.isConflicted).count
         let incoming = entries.filter(\.hasIncoming).count
         let prev = summaries[wcID]
-        summaries[wcID] = RepoSummary(
-            localChanges: local,
-            conflicts: conflicts,
-            incoming: includeIncoming ? incoming : (prev?.incoming ?? 0),
-            lastChecked: Date(),
-            error: nil
-        )
+        let nextIncoming = includeIncoming ? incoming : (prev?.incoming ?? 0)
+        // 仅当数值或错误状态真正变化时才写回 @Observable 字典，避免无意义的侧边栏/菜单栏重绘
+        if prev == nil
+            || prev?.localChanges != local
+            || prev?.conflicts != conflicts
+            || prev?.incoming != nextIncoming
+            || prev?.error != nil {
+            summaries[wcID] = RepoSummary(
+                localChanges: local,
+                conflicts: conflicts,
+                incoming: nextIncoming,
+                lastChecked: Date(),
+                error: nil
+            )
+        }
         if includeIncoming && incoming == 0 {
             lastNotifiedIncoming[wcID] = 0
         }
@@ -75,7 +83,7 @@ final class WorkspaceMonitor {
 
     /// 整库 Update 到 HEAD 成功后立即清零远程待拉取角标
     func clearIncoming(for wcID: UUID) {
-        if var s = summaries[wcID] {
+        if var s = summaries[wcID], s.incoming != 0 {
             s.incoming = 0
             s.lastChecked = Date()
             summaries[wcID] = s
@@ -84,12 +92,12 @@ final class WorkspaceMonitor {
     }
 
     /// 切回应用时轻量节流刷新所有工作副本的本地状态（不发远程网络请求）
-    func refreshLocalIfStale(minInterval: TimeInterval = 3.0) async {
+    func refreshLocalIfStale(minInterval: TimeInterval = 8.0) async {
         guard Date().timeIntervalSince(lastLocalCheckAt) >= minInterval else { return }
         await checkAll(remote: false)
     }
 
-    /// 静默检查所有工作副本（不弹登录弹窗，用钥匙串已有凭据）
+    /// 静默并发检查所有工作副本（不弹登录弹窗，用钥匙串已有凭据；本地检查跳过 svn info 并批量合并更新）
     func checkAll(remote: Bool) async {
         guard !checking else { return }
         let copies = AppModel.shared.workingCopies
@@ -98,19 +106,82 @@ final class WorkspaceMonitor {
         if !remote { lastLocalCheckAt = Date() }
         defer { checking = false }
 
-        // 后台监控使用静默客户端，不主动打断用户弹登录框
-        let cfg = SVNConfig(svnPath: AppModel.shared.svnPath, trustServerCert: AppModel.shared.trustServerCert, allowLegacyTLS: AppModel.shared.allowLegacyTLS)
-        let silentClient = SVNClient(config: cfg, auth: .keychainOnly)
+        let cfg = SVNConfig(
+            svnPath: AppModel.shared.svnPath,
+            trustServerCert: AppModel.shared.trustServerCert,
+            allowLegacyTLS: AppModel.shared.allowLegacyTLS
+        )
+        let notifyEnabled = AppModel.shared.notifyOnRemoteChanges
 
-        for ref in copies {
-            if Task.isCancelled { break }
-            do {
-                let info = try await silentClient.info(ref.path)
-                let entries = try await silentClient.status(ref.path, showUpdates: remote, noIgnore: false, authURL: info.url)
-                syncFromEntries(entries, for: ref.id, includeIncoming: remote)
-                let incoming = entries.filter(\.hasIncoming).count
+        enum ScanOutcome: Sendable {
+            case ok(local: Int, conflicts: Int, incoming: Int)
+            case fail(String)
+        }
 
-                if remote && incoming > 0 && AppModel.shared.notifyOnRemoteChanges {
+        // 在后台线程池并发扫描各工作副本，避免主线程卡顿与串行等待
+        let results: [(WorkingCopyRef, ScanOutcome)] = await Task.detached(priority: .utility) {
+            let silentClient = SVNClient(config: cfg, auth: .keychainOnly)
+            return await withTaskGroup(of: (WorkingCopyRef, ScanOutcome).self) { group in
+                for ref in copies {
+                    group.addTask {
+                        do {
+                            let authURL: String? = remote ? (try await silentClient.info(ref.path)).url : nil
+                            let entries = try await silentClient.status(
+                                ref.path,
+                                showUpdates: remote,
+                                noIgnore: false,
+                                authURL: authURL
+                            )
+                            let local = entries.filter {
+                                !$0.isIgnoredOnCommit
+                                    && $0.effective != .normal && $0.effective != .none
+                                    && $0.effective != .unversioned && $0.effective != .ignored
+                            }.count
+                            let conflicts = entries.filter(\.isConflicted).count
+                            let incoming = entries.filter(\.hasIncoming).count
+                            return (ref, .ok(local: local, conflicts: conflicts, incoming: incoming))
+                        } catch {
+                            return (ref, .fail(error.localizedDescription))
+                        }
+                    }
+                }
+                var collected: [(WorkingCopyRef, ScanOutcome)] = []
+                for await item in group {
+                    collected.append(item)
+                }
+                return collected
+            }
+        }.value
+
+        if Task.isCancelled { return }
+
+        // 单次主线程合并更新：只有数据真正变化才替换 summaries，避免连环重绘
+        var updated = summaries
+        var changed = false
+        let now = Date()
+        for (ref, outcome) in results {
+            switch outcome {
+            case .ok(let local, let conflicts, let incoming):
+                let prev = updated[ref.id]
+                let nextIncoming = remote ? incoming : (prev?.incoming ?? 0)
+                if prev == nil
+                    || prev?.localChanges != local
+                    || prev?.conflicts != conflicts
+                    || prev?.incoming != nextIncoming
+                    || prev?.error != nil {
+                    updated[ref.id] = RepoSummary(
+                        localChanges: local,
+                        conflicts: conflicts,
+                        incoming: nextIncoming,
+                        lastChecked: now,
+                        error: nil
+                    )
+                    changed = true
+                }
+                if remote && incoming == 0 {
+                    lastNotifiedIncoming[ref.id] = 0
+                }
+                if remote && incoming > 0 && notifyEnabled {
                     let prevNotified = lastNotifiedIncoming[ref.id] ?? 0
                     if incoming > prevNotified {
                         sendNotification(
@@ -120,12 +191,19 @@ final class WorkspaceMonitor {
                         lastNotifiedIncoming[ref.id] = incoming
                     }
                 }
-            } catch {
-                var s = summaries[ref.id] ?? RepoSummary()
-                s.error = error.localizedDescription
-                s.lastChecked = Date()
-                summaries[ref.id] = s
+            case .fail(let errMsg):
+                let prev = updated[ref.id]
+                if prev?.error != errMsg {
+                    var s = prev ?? RepoSummary()
+                    s.error = errMsg
+                    s.lastChecked = now
+                    updated[ref.id] = s
+                    changed = true
+                }
             }
+        }
+        if changed {
+            summaries = updated
         }
     }
 

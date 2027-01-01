@@ -81,7 +81,7 @@ struct ContentView: View {
             showOnboarding = true
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await monitor.refreshLocalIfStale(minInterval: 3.0) }
+            Task { await monitor.refreshLocalIfStale(minInterval: 8.0) }
         }
     }
 

@@ -3,6 +3,14 @@ import Observation
 import SVNKit
 import SwiftUI
 
+/// 工作副本中按自定义变更列表名称划分的分组快照
+struct WCChangelistGroup: Identifiable, Hashable {
+    let name: String
+    let entries: [StatusEntry]
+    var id: String { name }
+    var groupKey: String { "cl:\(name)" }
+}
+
 /// 单个工作副本的状态
 @MainActor @Observable
 final class WorkingCopyModel {
@@ -13,58 +21,157 @@ final class WorkingCopyModel {
     var selection: Set<String> = []
     var loading = false
     var loadError: String?
-    var checkRemote = false
+    var checkRemote = false {
+        didSet { if oldValue != checkRemote { rebuildDerived() } }
+    }
     var showIgnored = false
-    var filter = ""
+    var filter = "" {
+        didSet { if oldValue != filter { rebuildDerived() } }
+    }
     var message = ""
     var keepLocks = false
     var lastLoaded: Date?
+
+    // 预计算的视图派生数据：仅在 entries / filter / checkRemote / showUnversioned 变化时单次线性遍历更新，
+    // 点击行（selection）、勾选（checked）、输入提交说明（message）绝不触发重复过滤和分组计算
+    var visibleEntries: [StatusEntry] = []
+    var regularEntries: [StatusEntry] = []
+    var defaultEntries: [StatusEntry] = []
+    var customChangelistGroups: [WCChangelistGroup] = []
+    var allCustomChangelistNames: [String] = []
+    var ignoredOnCommitEntries: [StatusEntry] = []
+    var conflictedCount: Int = 0
+
+    @ObservationIgnored private var entryByPath: [String: StatusEntry] = [:]
+    @ObservationIgnored var lastRefreshToken: Int = -1
 
     init(ref: WorkingCopyRef) { self.ref = ref }
 
     var path: String { ref.path }
     var authURL: String? { info?.url }
 
-    var visibleEntries: [StatusEntry] {
-        let showUnv = AppModel.shared.showUnversioned
-        return entries.filter { e in
-            if e.relativePath == "." && e.effective == .normal && !e.hasIncoming && !e.lockToken { return false }
-            if !showUnv && e.item == .unversioned { return false }
-            if !checkRemote && (e.effective == .normal || e.effective == .none) && !e.lockToken { return false }
-            if !filter.isEmpty && !e.relativePath.localizedCaseInsensitiveContains(filter) { return false }
-            return true
-        }
+    func entry(for path: String) -> StatusEntry? { entryByPath[path] }
+
+    var selectedEntries: [StatusEntry] {
+        selection.compactMap { entryByPath[$0] }
     }
 
-    var selectedEntries: [StatusEntry] { entries.filter { selection.contains($0.path) } }
-    var conflictedCount: Int { entries.filter(\.isConflicted).count }
+    func rebuildDerived() {
+        let showUnv = AppModel.shared.showUnversioned
+        let q = filter
+        let includeRemote = checkRemote
 
-    func reload(_ ops: OperationController) async {
+        var visible: [StatusEntry] = []
+        var regular: [StatusEntry] = []
+        var defaults: [StatusEntry] = []
+        var ignored: [StatusEntry] = []
+        var customMap: [String: [StatusEntry]] = [:]
+        var allCustomNames = Set<String>()
+        var conflicts = 0
+
+        visible.reserveCapacity(entries.count)
+        for e in entries {
+            if e.isConflicted { conflicts += 1 }
+            if let cl = e.changelist, !cl.isEmpty, !e.isIgnoredOnCommit {
+                allCustomNames.insert(cl)
+            }
+            if e.relativePath == "." && e.effective == .normal && !e.hasIncoming && !e.lockToken { continue }
+            if !showUnv && e.item == .unversioned { continue }
+            if !includeRemote && (e.effective == .normal || e.effective == .none) && !e.lockToken { continue }
+            if !q.isEmpty && !e.relativePath.localizedCaseInsensitiveContains(q) { continue }
+
+            visible.append(e)
+            if e.isIgnoredOnCommit {
+                ignored.append(e)
+            } else {
+                regular.append(e)
+                if let cl = e.changelist, !cl.isEmpty {
+                    customMap[cl, default: []].append(e)
+                } else {
+                    defaults.append(e)
+                }
+            }
+        }
+
+        visibleEntries = visible
+        regularEntries = regular
+        defaultEntries = defaults
+        ignoredOnCommitEntries = ignored
+        customChangelistGroups = customMap.keys
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .map { WCChangelistGroup(name: $0, entries: customMap[$0] ?? []) }
+        allCustomChangelistNames = allCustomNames
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        conflictedCount = conflicts
+    }
+
+    func reload(_ ops: OperationController, forceInfo: Bool = true) async {
         loading = true
         defer { loading = false }
         let c = AppModel.shared.client
+        let wcPath = path
+        let wantRemote = checkRemote
+        let wantIgnored = showIgnored
+        let existingInfo = info
+        let needInfo = forceInfo || existingInfo == nil || wantRemote
+
         do {
-            let info = try await c.info(path)
-            self.info = info
+            // 在后台线程并发执行 info + status 及排序，彻底避免阻塞主线程
+            let (fetchedInfo, sortedEntries): (InfoEntry?, [StatusEntry]) = try await Task.detached(priority: .userInitiated) {
+                let resolvedInfo: InfoEntry?
+                let st: [StatusEntry]
+                if wantRemote {
+                    let i = try await c.info(wcPath)
+                    resolvedInfo = i
+                    st = try await c.status(wcPath, showUpdates: true, noIgnore: wantIgnored, authURL: i.url)
+                } else if needInfo {
+                    async let iTask = c.info(wcPath)
+                    async let sTask = c.status(wcPath, showUpdates: false, noIgnore: wantIgnored, authURL: nil)
+                    resolvedInfo = try await iTask
+                    st = try await sTask
+                } else {
+                    resolvedInfo = existingInfo
+                    st = try await c.status(wcPath, showUpdates: false, noIgnore: wantIgnored, authURL: nil)
+                }
+                let sorted = st.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+                return (resolvedInfo, sorted)
+            }.value
+
+            if let fetchedInfo { self.info = fetchedInfo }
             let previous = Set(entries.map(\.path))
             let prevIgnoredOnCommit = Set(entries.filter(\.isIgnoredOnCommit).map(\.path))
-            let st = try await c.status(path, showUpdates: checkRemote, noIgnore: showIgnored, authURL: info.url)
-            entries = st.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
-            // 新出现的条目按 TortoiseSVN 规则默认勾选（未版本化与 ignore-on-commit 默认不勾）
-            let current = Set(entries.map(\.path))
+            entries = sortedEntries
+            entryByPath = Dictionary(sortedEntries.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+
+            // 新出现的条目按默认规则勾选（未版本化与 ignore-on-commit 默认不勾）
+            let current = Set(sortedEntries.map(\.path))
             checked = checked.intersection(current)
-            for e in entries where !previous.contains(e.path) && e.effective.isCommittable && !e.isIgnoredOnCommit {
+            for e in sortedEntries where !previous.contains(e.path) && e.effective.isCommittable && !e.isIgnoredOnCommit {
                 checked.insert(e.path)
             }
             // 刚移入 ignore-on-commit 的条目自动取消勾选，避免误提交
-            for e in entries where e.isIgnoredOnCommit && !prevIgnoredOnCommit.contains(e.path) {
+            for e in sortedEntries where e.isIgnoredOnCommit && !prevIgnoredOnCommit.contains(e.path) {
                 checked.remove(e.path)
             }
             selection = selection.intersection(current)
+            rebuildDerived()
             loadError = nil
             lastLoaded = Date()
-            WorkspaceMonitor.shared.syncFromEntries(entries, for: ref.id, includeIncoming: checkRemote)
-            FinderBridge.shared.scheduleRefresh(delayMs: 120)
+
+            WorkspaceMonitor.shared.syncFromEntries(sortedEntries, for: ref.id, includeIncoming: wantRemote)
+            FinderBridge.shared.scheduleRefresh(for: wcPath, delayMs: 350)
+
+            // 后台低优先级预热前 5 个改动文件的 Diff 缓存，点击切换文件时 0ms 秒开
+            let app = AppModel.shared
+            let ignoreWS = UserDefaults.standard.bool(forKey: "diffIgnoreWhitespace")
+            DiffCache.shared.prewarm(
+                entries: regularEntries,
+                client: c,
+                language: app.language,
+                ignoreWhitespace: ignoreWS,
+                token: app.refreshToken,
+                limit: 5
+            )
         } catch SVNError.certificateFailed(let h, let m) {
             loadError = SVNError.certificateFailed(host: h, message: m).localizedDescription
         } catch {
@@ -124,12 +231,13 @@ final class WorkingCopyModel {
 
 struct WorkingCopyView: View {
     let ref: WorkingCopyRef
-    @State private var wc: WorkingCopyModel
     @State private var tab: Tab = .changes
     @State private var sheet: WCSheet?
     @Environment(AppModel.self) private var model
     @Environment(OperationController.self) private var ops
     @Environment(\.openWindow) private var openWindow
+
+    private var wc: WorkingCopyModel { model.workingCopyModel(for: ref) }
 
     enum Tab: String, CaseIterable {
         case changes, log
@@ -141,12 +249,8 @@ struct WorkingCopyView: View {
         }
     }
 
-    init(ref: WorkingCopyRef) {
-        self.ref = ref
-        _wc = State(initialValue: WorkingCopyModel(ref: ref))
-    }
-
     var body: some View {
+        let wc = self.wc
         VStack(spacing: 0) {
             WCHeader(wc: wc, onOpenRadar: { sheet = .conflictRadar })
             Divider()
@@ -161,8 +265,16 @@ struct WorkingCopyView: View {
         .navigationTitle(ref.name)
         .navigationSubtitle((wc.info?.relativeURL ?? ref.path).removingPercentEncoding ?? (wc.info?.relativeURL ?? ref.path))
         .toolbar { toolbar }
-        .task(id: model.refreshToken) {
-            await wc.reload(ops)
+        .task(id: "\(ref.id)-\(model.refreshToken)") {
+            let modelToken = model.refreshToken
+            let needsFull = wc.lastLoaded == nil || wc.lastRefreshToken != modelToken
+            if needsFull {
+                wc.lastRefreshToken = modelToken
+                await wc.reload(ops, forceInfo: true)
+            } else if Date().timeIntervalSince(wc.lastLoaded ?? .distantPast) > 4.0 {
+                // 已命中持久化模型缓存：0ms 立即展示，超过 4 秒时后台静默增量刷新（跳过 info）
+                await wc.reload(ops, forceInfo: false)
+            }
             consumeFinderIntent()
             consumePendingRadar()
         }

@@ -58,12 +58,35 @@ public final class XNode {
 }
 
 enum SVNDate {
-    /// svn 日期形如 2026-12-31T03:12:17.123456Z，去掉小数部分再解析最稳
+    /// 快速零分配解析 svn ISO-8601 UTC 时间（形如 2026-12-31T03:12:17.123456Z），避免高频构造 ISO8601DateFormatter
     static func parse(_ s: String?) -> Date? {
-        guard let s, s.count >= 19 else { return nil }
-        let base = String(s.prefix(19)) + "Z"
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f.date(from: base)
+        guard let s, s.utf8.count >= 19 else { return nil }
+        let bytes = Array(s.utf8.prefix(19))
+        // 验证分隔符位置：YYYY-MM-DDTHH:MM:SS
+        guard bytes[4] == 45, bytes[7] == 45, (bytes[10] == 84 || bytes[10] == 32), bytes[13] == 58, bytes[16] == 58 else {
+            return nil
+        }
+        func digit(_ idx: Int) -> Int32? {
+            let b = bytes[idx]
+            guard b >= 48 && b <= 57 else { return nil }
+            return Int32(b - 48)
+        }
+        guard let y0 = digit(0), let y1 = digit(1), let y2 = digit(2), let y3 = digit(3),
+              let m0 = digit(5), let m1 = digit(6),
+              let d0 = digit(8), let d1 = digit(9),
+              let h0 = digit(11), let h1 = digit(12),
+              let n0 = digit(14), let n1 = digit(15),
+              let s0 = digit(17), let s1 = digit(18) else {
+            return nil
+        }
+        var t = tm()
+        t.tm_year = (y0 * 1000 + y1 * 100 + y2 * 10 + y3) - 1900
+        t.tm_mon = (m0 * 10 + m1) - 1
+        t.tm_mday = d0 * 10 + d1
+        t.tm_hour = h0 * 10 + h1
+        t.tm_min = n0 * 10 + n1
+        t.tm_sec = s0 * 10 + s1
+        let secs = timegm(&t)
+        return Date(timeIntervalSince1970: TimeInterval(secs))
     }
 }
